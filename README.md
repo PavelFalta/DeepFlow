@@ -16,6 +16,8 @@
 ### realtime wireframe
 <img width="1075" height="705" alt="image" src="https://github.com/user-attachments/assets/7d7d7a16-56fc-405d-8a6b-c518b5c8c57f" />
 
+### knihovny a pomucky
+- na grafy: https://www.scichart.com/demo/javascript/javascript-vital-signs-ecg-medical-chart-example
 ## backend cislo 1: sberac signalu
 - v realu by sedel v nemocnici u luzek a sbiral signaly
 ### endpointy 
@@ -45,5 +47,6 @@
 - z cisteneho signalu se budou pocitat na backendu ukazatele
 ---
 - cisteny signal se posila na frontend s ukazateli
+
 
 
