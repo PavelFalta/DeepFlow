@@ -20,7 +20,7 @@
 - v realu by sedel v nemocnici u luzek a sbiral signaly
 ### endpointy 
 - /list-beds ktere vrati luzka
-- /pick-bed udela websocket ktery bude posilat signal ze zvoleneho luzka. jeste se dohodneme jakou frekvenci (ruzne signaly maji ruzne sampling frekvence
+- /pick-bed udela websocket ktery bude posilat signal ze zvoleneho luzka. jeste se dohodneme jakou frekvenci (ruzne signaly maji ruzne sampling frekvence, idk jak to resit ted)
 - tipuju ze payload bude neco jako:
   ```
   data: {
@@ -33,6 +33,8 @@
 ## backend cislo 2:
 - pripoji se na backend cislo 1 a bude poslouchat signaly
 - az se naplni buffer na 10s, muze prohnat modelama
+- na frontend bude posilat s danou frekvenci napr 100hz nebo 50hz
+- bude vzdy ale posilat s 10s opozdenim!! to je kvuli tomu ze modely budou potrebovat 10s okna
 ### model 1:
 - hleda anomalie v 10s signalech, generuje masku kde presne jsou
 - podle masky se casti signalu vynuluji / nahradi konstantou
@@ -42,3 +44,4 @@
 - z cisteneho signalu se budou pocitat na backendu ukazatele
 ---
 - cisteny signal se posila na frontend s ukazateli
+
