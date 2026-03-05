@@ -21,6 +21,7 @@
 ### endpointy 
 - /list-beds ktere vrati luzka
 - /pick-bed udela websocket ktery bude posilat signal ze zvoleneho luzka. jeste se dohodneme jakou frekvenci (ruzne signaly maji ruzne sampling frekvence, idk jak to resit ted)
+- pro nas tam bude jenom "virtualni luzko", ktere bude streamovat dane .hdf5 data
 - tipuju ze payload bude neco jako:
   ```
   data: {
@@ -44,4 +45,5 @@
 - z cisteneho signalu se budou pocitat na backendu ukazatele
 ---
 - cisteny signal se posila na frontend s ukazateli
+
 
