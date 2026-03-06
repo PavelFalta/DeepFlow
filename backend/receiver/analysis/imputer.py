@@ -34,16 +34,30 @@ class ImputeAnalyzer(BaseAnalyzer):
         # Prepare signal
         signal = np.asarray(self.buffer, dtype=np.float32)
         signal = np.nan_to_num(signal, nan=0.0, posinf=0.0, neginf=0.0)
-        
-        # Normalize
-        mean = self.mean
-        std = self.std
+
+        # Apply mask: mask_probs > 0.5 are treated as corrupted.
+        # NOTE: To match training, normalization stats must be computed on the full
+        # clean segment/window BEFORE corruption is applied (i.e., on `signal`).
+        mask_probs = np.asarray(mask_probs, dtype=np.float32).reshape(-1)
+        if mask_probs.shape[0] != signal.shape[0]:
+            # Fallback to conservative behavior if shapes don't match.
+            return {"status": "error", "reason": f"Mask length {mask_probs.shape[0]} != signal length {signal.shape[0]}"}
+
+        binary_mask_bool = mask_probs > 0.5
+        binary_mask = binary_mask_bool.astype(np.float32)
+
+        # Training normalization: per-window z-score using the full (clean) signal stats.
+        mean = float(signal.mean()) if signal.size > 0 else 0.0
+        std = float(signal.std()) if signal.size > 0 else 1.0
+        if not np.isfinite(std) or std <= 0.0:
+            std = 1.0
+
+        # Normalize (matches training)
         signal_norm = (signal - mean) / (std + 1e-6)
-        
-        # Apply mask: mask_probs > 0.5 are set to 0 (corrupted)
-        binary_mask = (mask_probs > 0.5).astype(np.float32)
+
+        # Corrupt normalized signal to literal zeros (matches training corruption)
         corrupted_signal = signal_norm.copy()
-        corrupted_signal[binary_mask.astype(bool)] = 0.0
+        corrupted_signal[binary_mask_bool] = 0.0
         
         # Prepare input [corrupted_signal, mask]
         x_in = torch.stack([
@@ -64,5 +78,11 @@ class ImputeAnalyzer(BaseAnalyzer):
         
         return {
             "completed_value": latest_completed,
+            "completed_value_norm": float(recon_np[-1]),
+            "completed_signal": completed_signal.astype(np.float32).tolist(),
+            "completed_signal_norm": recon_np.astype(np.float32).tolist(),
+            "binary_mask": binary_mask.astype(np.float32).tolist(),
+            "mean": mean,
+            "std": std,
             "status": "success"
         }

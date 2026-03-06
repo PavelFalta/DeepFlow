@@ -1,33 +1,50 @@
 import asyncio
 import json
+import time
+
 import websockets
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from analysis.manager import AnalysisManager
+
+from analysis.imputer import ImputeAnalyzer
+from analysis.masker import MaskerAnalyzer
 from core.config import settings
 from core.logger import get_logger
 
 router = APIRouter()
 logger = get_logger("bed_stream_sockets")
 
-DEFAULT_METHOD = "z_score_anomaly"
+FREQUENCY_HZ = 100
+WINDOW_SECONDS = 10
+WINDOW_SAMPLES = FREQUENCY_HZ * WINDOW_SECONDS
+HEARTBEAT_EVERY_S = 1.0
 
-async def get_simon_data_stream(
-    bed_id: str, 
-    manager: AnalysisManager, 
-    method: str | None, 
-    websocket: WebSocket, 
-    send_raw: bool = True,
-    smooth: bool = True
-):
+
+async def stream_10s_windows(
+    bed_id: str,
+    websocket: WebSocket,
+    *,
+    send_raw: bool,
+) -> None:
     """
-    Fast-Prime Streaming: 
-    1. Slurp first 1000 points instantly from Simon.
-    2. Start 100Hz broadcast immediately with results.
+    Simple baseline workflow:
+    - buffer 10 seconds (1000 samples)
+    - run BOTH pipelines (masker + imputer) on that full window
+    - send the entire window to frontend (one message per 10s window)
     """
     simon_ws_url = settings.EXTERNAL_API_URL.replace("http://", "ws://") + f"/pick-bed/{bed_id}"
-    
+
+    # Hardcode models for determinism + simplicity.
+    icp_masker = MaskerAnalyzer(window_size=WINDOW_SAMPLES, checkpoint_name="icp_temporal_mil_model.pt", signal_type="icp")
+    abp_masker = MaskerAnalyzer(window_size=WINDOW_SAMPLES, checkpoint_name="abp_temporal_mil_model.pt", signal_type="abp")
+    icp_imputer = ImputeAnalyzer(window_size=WINDOW_SAMPLES, checkpoint_name="ae_icp.pt", signal_type="icp")
+    abp_imputer = ImputeAnalyzer(window_size=WINDOW_SAMPLES, checkpoint_name="ae_art.pt", signal_type="abp")
+
+    if not (icp_masker.model_loaded and abp_masker.model_loaded and icp_imputer.model_loaded and abp_imputer.model_loaded):
+        await websocket.send_json({"status": "error", "reason": "One or more models failed to load"})
+        return
+
     try:
-        logger.info(f"Connecting to simulator for fast-prime: {simon_ws_url}")
+        logger.info(f"Connecting to simulator for baseline window mode: {simon_ws_url}")
         async with websockets.connect(
             simon_ws_url,
             ping_interval=20,
@@ -35,76 +52,95 @@ async def get_simon_data_stream(
             close_timeout=5,
             max_queue=256,
         ) as simon_ws:
-            
-            # 1. PRIMING PHASE: Get first 10s of data 'immediately'
-            logger.info("Priming 10s analysis window...")
-            icp_prime: list[float] = []
-            abp_prime: list[float] = []
-            while len(icp_prime) < 1000:
-                msg = await simon_ws.recv()
-                data_point = json.loads(msg)
-                
-                icp_p = float(data_point.get("icp", 0.0))
-                abp_p = float(data_point.get("art", 0.0))
-                
-                icp_prime.append(icp_p)
-                abp_prime.append(abp_p)
-            
-            # Prime the manager buffers in one go (keeps the event loop responsive)
-            await asyncio.to_thread(
-                manager.process_chunk,
-                {"icp": icp_prime, "abp": abp_prime},
-                method,
-            )
+            icp_buf: list[float] = []
+            abp_buf: list[float] = []
+            seq = 0
+            window_idx = 0
+            window_start_seq = 0
 
-            logger.info(f"Priming complete for {bed_id}. Starting immediate broadcast.")
-            
-            # 2. RUNNING PHASE: 100Hz smooth delivery
+            last_hb = time.monotonic()
+
             async for message in simon_ws:
                 data_point = json.loads(message)
-                icp_val = float(data_point.get("icp", 0.0))
-                abp_val = float(data_point.get("art", 0.0))
-                
-                # 2. DATA NORMALIZATION & MODEL ROUTING
-                signals_map = {"icp": [icp_val], "abp": [abp_val]}
-                analysis_results = await asyncio.to_thread(
-                    manager.process_chunk,
-                    signals_map,
-                    method,
-                )
-                
-                # Completed values are only present once an imputer succeeds.
-                # Until then we send null so the frontend can show "no model output yet".
-                icp_completed = None
-                abp_completed = None
-                
-                for key, res in analysis_results.items():
-                    if key.startswith("impute_") and res.get("status") == "success":
-                        val = res.get("completed_value")
-                        if "icp" in key:
-                            icp_completed = val
-                        elif "art" in key or "abp" in key:
-                            abp_completed = val
-                
-                payload: dict = {"bed_id": bed_id, "analysis": analysis_results, "frequency_hz": 100}
+                icp_buf.append(float(data_point.get("icp", 0.0)))
+                abp_buf.append(float(data_point.get("art", 0.0)))
+                seq += 1
+
+                now = time.monotonic()
+                if now - last_hb >= HEARTBEAT_EVERY_S:
+                    last_hb = now
+                    try:
+                        await websocket.send_json(
+                            {
+                                "status": "buffering",
+                                "bed_id": bed_id,
+                                "frequency_hz": FREQUENCY_HZ,
+                                "window_seconds": WINDOW_SECONDS,
+                                "window_samples": WINDOW_SAMPLES,
+                                "have": len(icp_buf),
+                                "needed": WINDOW_SAMPLES,
+                                "window_idx": window_idx,
+                            }
+                        )
+                    except WebSocketDisconnect:
+                        return
+
+                if len(icp_buf) < WINDOW_SAMPLES:
+                    continue
+
+                # Run models on the full 10s window.
+                icp_mask_res = icp_masker.process(icp_buf)
+                abp_mask_res = abp_masker.process(abp_buf)
+                icp_mask_probs = icp_mask_res.get("mask_probs")
+                abp_mask_probs = abp_mask_res.get("mask_probs")
+
+                icp_imputer.process(icp_buf)
+                abp_imputer.process(abp_buf)
+                icp_imp_res = icp_imputer.impute(icp_mask_probs) if icp_mask_probs is not None else {"status": "error", "reason": "no mask"}
+                abp_imp_res = abp_imputer.impute(abp_mask_probs) if abp_mask_probs is not None else {"status": "error", "reason": "no mask"}
+
+                payload: dict = {
+                    "status": "window",
+                    "bed_id": bed_id,
+                    "frequency_hz": FREQUENCY_HZ,
+                    "window_seconds": WINDOW_SECONDS,
+                    "window_samples": WINDOW_SAMPLES,
+                    "window_idx": window_idx,
+                    "seq_start": window_start_seq,
+                    "seq_end": seq - 1,
+                    "server_time_s": time.time(),
+                    "server_mono_s": time.perf_counter(),
+                    "icp_mask_probs": icp_mask_probs.tolist() if hasattr(icp_mask_probs, "tolist") else icp_mask_probs,
+                    "abp_mask_probs": abp_mask_probs.tolist() if hasattr(abp_mask_probs, "tolist") else abp_mask_probs,
+                    "icp_completed_segment": icp_imp_res.get("completed_signal"),
+                    "abp_completed_segment": abp_imp_res.get("completed_signal"),
+                    "icp_imputer_status": icp_imp_res.get("status"),
+                    "abp_imputer_status": abp_imp_res.get("status"),
+                    # Keep legacy scalar fields so the current frontend can still show *something*
+                    # without any changes, while also providing the full 10s arrays.
+                    "icp": icp_buf[-1],
+                    "abp": abp_buf[-1],
+                    "icp_completed": (icp_imp_res.get("completed_signal") or [None])[-1],
+                    "abp_completed": (abp_imp_res.get("completed_signal") or [None])[-1],
+                }
                 if send_raw:
-                    payload.update(
-                        {
-                            "icp": icp_val,
-                            "icp_completed": icp_completed,
-                            "abp": abp_val,
-                            "abp_completed": abp_completed,
-                        }
-                    )
-                
-                await websocket.send_json(payload)
-                # Yield to keep pings/pongs responsive under load.
-                await asyncio.sleep(0)
+                    payload.update({"icp_segment": icp_buf, "abp_segment": abp_buf})
+
+                try:
+                    await websocket.send_json(payload)
+                except WebSocketDisconnect:
+                    return
+
+                # Reset for next 10s window.
+                icp_buf = []
+                abp_buf = []
+                window_idx += 1
+                window_start_seq = seq
 
     except (websockets.exceptions.ConnectionClosed, WebSocketDisconnect):
-        logger.info(f"Stream finished for bed {bed_id}")
+        logger.info(f"Window stream finished for bed {bed_id}")
     except Exception as e:
-        logger.error(f"Streaming error: {e}")
+        logger.error(f"Window streaming error: {e}")
 
 async def proxy_simon_data(bed_id: str, websocket: WebSocket):
     """
@@ -145,32 +181,16 @@ async def bed_analysis_endpoint(
     smooth: bool = False
 ):
     """
-    WebSocket endpoint that streams processed signal anomaly data + raw data to the frontend.
-    Query parameter 'smooth=true' enables point-by-point 100Hz streaming.
+    Baseline WebSocket endpoint:
+    - waits for 10 seconds of data
+    - runs masker + imputer for ICP and ABP
+    - sends the full window to frontend
     """
-    logger.info(f"Incoming Full WebSocket connection request for bed_id: {bed_id} (smooth={smooth})")
+    logger.info(f"Incoming Full WebSocket connection request for bed_id: {bed_id} (baseline window mode)")
     await websocket.accept()
-    
-    requested_method = method
-    if requested_method is None:
-        # Default behavior: run the full pipeline (maskers + imputers) so "completed"
-        # is available without clients needing to pass query params.
-        method = None
-        load_heavy_models = True
-    elif requested_method == "all":
-        method = None  # run all analyzers (legacy behavior)
-        load_heavy_models = True
-    else:
-        method = requested_method
-        load_heavy_models = method != DEFAULT_METHOD
-
-    manager = AnalysisManager(load_heavy_models=load_heavy_models)
-    if method is not None and method not in manager.analyzers:
-        await websocket.send_json({"error": f"Method '{method}' not found."})
-        await websocket.close()
-        return
-        
-    await get_simon_data_stream(bed_id, manager, method, websocket, send_raw=True, smooth=smooth)
+    _ = method
+    _ = smooth
+    await stream_10s_windows(bed_id, websocket, send_raw=True)
 
 @router.websocket("/ws/bed-analysis-only/{bed_id}")
 async def bed_analysis_only_endpoint(
@@ -180,27 +200,10 @@ async def bed_analysis_only_endpoint(
     smooth: bool = False
 ):
     """
-    WebSocket endpoint that streams JUST the anomaly analysis results (no raw data).
-    Query parameter 'smooth=true' enables point-by-point 100Hz streaming.
+    Same as `/ws/bed-analysis/{bed_id}` but without raw arrays.
     """
-    logger.info(f"Incoming Lightweight WebSocket connection request for bed_id: {bed_id} (smooth={smooth})")
+    logger.info(f"Incoming Lightweight WebSocket connection request for bed_id: {bed_id} (baseline window mode)")
     await websocket.accept()
-    
-    requested_method = method
-    if requested_method is None:
-        method = None
-        load_heavy_models = True
-    elif requested_method == "all":
-        method = None  # run all analyzers (legacy behavior)
-        load_heavy_models = True
-    else:
-        method = requested_method
-        load_heavy_models = method != DEFAULT_METHOD
-
-    manager = AnalysisManager(load_heavy_models=load_heavy_models)
-    if method is not None and method not in manager.analyzers:
-        await websocket.send_json({"error": f"Method '{method}' not found."})
-        await websocket.close()
-        return
-        
-    await get_simon_data_stream(bed_id, manager, method, websocket, send_raw=False, smooth=smooth)
+    _ = method
+    _ = smooth
+    await stream_10s_windows(bed_id, websocket, send_raw=False)
