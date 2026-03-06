@@ -13,8 +13,7 @@ WORKDIR /app
 
 # Copy requirements and install via cache mount
 COPY requirements.txt .
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --upgrade pip && \
+RUN pip install --upgrade pip && \
     pip install -r requirements.txt
 
 COPY . .

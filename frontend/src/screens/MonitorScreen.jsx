@@ -1,32 +1,184 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { SciChartReact } from 'scichart-react'
-import { createAbpChart, createIcpChart } from '../monitor/createSweepingLineChart'
+import { createAbpDualTraceChart, createIcpDualTraceChart } from '../monitor/createDualTraceChart'
+import { WifiStatusIcon } from '../icons/WifiStatusIcon'
+import { listBeds, getReceiverWsBase } from '../api/receiver'
 
 export function MonitorScreen({ t }) {
-  const abpControlsRef = useRef(null)
-  const icpControlsRef = useRef(null)
+  const abpChartRef = useRef(null)
+  const icpChartRef = useRef(null)
+  const wsRef = useRef(null)
+  const buffersRef = useRef({
+    abp: [],
+    icp: [],
+    max: 500,
+  })
+  const statsThrottleRef = useRef({ lastAbpAt: 0, lastIcpAt: 0 })
 
   const [abp, setAbp] = useState({ sys: 0, dia: 0, map: 0 })
   const [icp, setIcp] = useState({ icp: 0 })
+  const [beds, setBeds] = useState([])
+  const [selectedBedId, setSelectedBedId] = useState('')
+  const [activeBedId, setActiveBedId] = useState('')
+  const [connection, setConnection] = useState({ status: 'disconnected', error: '' })
+
+  const wifiStatus = connection.status === 'connected' ? 'connected' : 'connecting'
+
+  const bedOptions = useMemo(() => beds.map((b) => ({ id: String(b), label: String(b) })), [beds])
+  const initAbpChart = useMemo(() => createAbpDualTraceChart(), [])
+  const initIcpChart = useMemo(() => createIcpDualTraceChart(), [])
+
+  const connectToBed = (nextBedId) => {
+    setSelectedBedId(nextBedId)
+    setActiveBedId(nextBedId)
+    setConnection({ status: 'connecting', error: '' })
+    buffersRef.current.abp = []
+    buffersRef.current.icp = []
+    statsThrottleRef.current.lastAbpAt = 0
+    statsThrottleRef.current.lastIcpAt = 0
+    setAbp({ sys: 0, dia: 0, map: 0 })
+    setIcp({ icp: 0 })
+    abpChartRef.current?.reset?.()
+    icpChartRef.current?.reset?.()
+  }
+
+  useEffect(() => {
+    const ac = new AbortController()
+    listBeds({ signal: ac.signal })
+      .then((list) => {
+        setBeds(list)
+        if (list.length) {
+          const first = String(list[0])
+          setSelectedBedId((curr) => curr || first)
+          setActiveBedId((curr) => curr || first)
+          setConnection((curr) => (curr.status === 'disconnected' ? { status: 'connecting', error: '' } : curr))
+        }
+      })
+      .catch((e) => {
+        if (ac.signal.aborted) return
+        setConnection({ status: 'error', error: String(e?.message || e) })
+      })
+    return () => ac.abort()
+  }, [])
+
+  useEffect(() => {
+    if (!activeBedId) return
+    try {
+      wsRef.current?.close()
+    } catch {
+      // ignore
+    }
+
+    const wsBase = getReceiverWsBase()
+    const ws = new WebSocket(`${wsBase}/ws/bed-analysis/${encodeURIComponent(activeBedId)}`)
+    wsRef.current = ws
+
+    ws.onopen = () => setConnection({ status: 'connected', error: '' })
+    ws.onerror = () => setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
+    ws.onclose = () => {
+      setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
+    }
+
+    ws.onmessage = (event) => {
+      let msg
+      try {
+        msg = JSON.parse(event.data)
+      } catch {
+        return
+      }
+
+      const abpRaw = Number(msg.abp)
+      const abpProcessed = msg.abp_completed == null ? null : Number(msg.abp_completed)
+      const icpRaw = Number(msg.icp)
+      const icpProcessed = msg.icp_completed == null ? null : Number(msg.icp_completed)
+
+      if (Number.isFinite(abpRaw)) {
+        abpChartRef.current?.appendSample?.({ raw: abpRaw, processed: abpProcessed })
+        const buf = buffersRef.current.abp
+        buf.push(abpRaw)
+        if (buf.length > buffersRef.current.max) buf.splice(0, buf.length - buffersRef.current.max)
+        const now = performance.now()
+        if (now - statsThrottleRef.current.lastAbpAt > 220) {
+          statsThrottleRef.current.lastAbpAt = now
+          let sys = -Infinity
+          let dia = Infinity
+          for (let i = 0; i < buf.length; i++) {
+            const v = buf[i]
+            if (v > sys) sys = v
+            if (v < dia) dia = v
+          }
+          sys = Math.round(sys)
+          dia = Math.round(dia)
+          const map = Math.round(dia + (sys - dia) / 3)
+          setAbp({ sys, dia, map })
+        }
+      }
+
+      if (Number.isFinite(icpRaw)) {
+        icpChartRef.current?.appendSample?.({ raw: icpRaw, processed: icpProcessed })
+        const buf = buffersRef.current.icp
+        buf.push(icpRaw)
+        if (buf.length > buffersRef.current.max) buf.splice(0, buf.length - buffersRef.current.max)
+        const now = performance.now()
+        if (now - statsThrottleRef.current.lastIcpAt > 220) {
+          statsThrottleRef.current.lastIcpAt = now
+          setIcp({ icp: Math.round(icpRaw) })
+        }
+      }
+    }
+
+    return () => {
+      try {
+        ws.close()
+      } catch {
+        // ignore
+      }
+    }
+  }, [activeBedId])
 
   return (
     <div className="screen">
+      <div className="monitor-toolbar">
+        <div className="monitor-toolbar-left">
+          <div className="monitor-toolbar-label">{t('monitorScreenTitle')}</div>
+        </div>
+        <div className="monitor-toolbar-right">
+          <label className="bed-picker">
+            <span className="bed-picker-label">Bed</span>
+            <select
+              className="bed-picker-select"
+              value={selectedBedId}
+              onChange={(e) => connectToBed(e.target.value)}
+              aria-label="Select bed"
+            >
+              {bedOptions.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+
       <div className="monitor-rows" aria-label={t('monitorAria')}>
         <div className="signal-row">
           <section className="panel" aria-label={t('chartAbp')}>
             <div className="panel-header">
               <div className="panel-title">{t('chartAbp')}</div>
-              <div className="panel-meta">{t('chartLive')}</div>
+              <div className="panel-meta" aria-label={connection.status}>
+                <WifiStatusIcon status={wifiStatus} />
+              </div>
             </div>
             <div className="panel-body">
               <SciChartReact
                 className="chart"
-                initChart={createAbpChart()}
+                initChart={initAbpChart}
                 onInit={(initResult) => {
-                  initResult.subscribeToDataUpdates?.((info) => setAbp(info))
-                  abpControlsRef.current = initResult.controls
-                  initResult.controls.start()
-                  return () => initResult.controls.stop()
+                  abpChartRef.current = initResult.controls
+                  return () => {
+                    abpChartRef.current = null
+                  }
                 }}
               />
             </div>
@@ -57,17 +209,19 @@ export function MonitorScreen({ t }) {
           <section className="panel" aria-label={t('chartIcp')}>
             <div className="panel-header">
               <div className="panel-title">{t('chartIcp')}</div>
-              <div className="panel-meta">{t('chartLive')}</div>
+              <div className="panel-meta" aria-label={connection.status}>
+                <WifiStatusIcon status={wifiStatus} />
+              </div>
             </div>
             <div className="panel-body">
               <SciChartReact
                 className="chart"
-                initChart={createIcpChart()}
+                initChart={initIcpChart}
                 onInit={(initResult) => {
-                  initResult.subscribeToDataUpdates?.((info) => setIcp(info))
-                  icpControlsRef.current = initResult.controls
-                  initResult.controls.start()
-                  return () => initResult.controls.stop()
+                  icpChartRef.current = initResult.controls
+                  return () => {
+                    icpChartRef.current = null
+                  }
                 }}
               />
             </div>

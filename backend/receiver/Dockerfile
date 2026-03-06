@@ -17,8 +17,7 @@ WORKDIR /app
 COPY requirements.txt .
 
 # Install dependencies using BuildKit cache mount for much faster subsequent builds
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install --upgrade pip && \
+RUN pip install --upgrade pip && \
     pip install -r requirements.txt
 
 # Copy local code to the container

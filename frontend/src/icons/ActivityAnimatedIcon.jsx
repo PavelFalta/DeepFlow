@@ -31,12 +31,33 @@ export const ActivityAnimatedIcon = forwardRef(function ActivityAnimatedIcon(
 ) {
   const controls = useAnimation()
   const isControlledRef = useRef(false)
+  const isAnimatingRef = useRef(false)
+  const pendingStopRef = useRef(false)
 
   useImperativeHandle(ref, () => {
     isControlledRef.current = true
     return {
-      startAnimation: () => controls.start('animate'),
-      stopAnimation: () => controls.start('normal'),
+      startAnimation: async () => {
+        if (isAnimatingRef.current) return
+        isAnimatingRef.current = true
+        pendingStopRef.current = false
+        try {
+          await controls.start('animate')
+        } finally {
+          isAnimatingRef.current = false
+          if (pendingStopRef.current) {
+            pendingStopRef.current = false
+            controls.start('normal')
+          }
+        }
+      },
+      stopAnimation: () => {
+        if (isAnimatingRef.current) {
+          pendingStopRef.current = true
+          return
+        }
+        controls.start('normal')
+      },
     }
   })
 
@@ -45,7 +66,17 @@ export const ActivityAnimatedIcon = forwardRef(function ActivityAnimatedIcon(
       if (isControlledRef.current) {
         onMouseEnter?.(e)
       } else {
-        controls.start('animate')
+        if (!isAnimatingRef.current) {
+          isAnimatingRef.current = true
+          pendingStopRef.current = false
+          controls.start('animate').finally(() => {
+            isAnimatingRef.current = false
+            if (pendingStopRef.current) {
+              pendingStopRef.current = false
+              controls.start('normal')
+            }
+          })
+        }
       }
     },
     [controls, onMouseEnter]
@@ -56,7 +87,11 @@ export const ActivityAnimatedIcon = forwardRef(function ActivityAnimatedIcon(
       if (isControlledRef.current) {
         onMouseLeave?.(e)
       } else {
-        controls.start('normal')
+        if (isAnimatingRef.current) {
+          pendingStopRef.current = true
+        } else {
+          controls.start('normal')
+        }
       }
     },
     [controls, onMouseLeave]

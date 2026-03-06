@@ -5,9 +5,11 @@ import { Classic } from '@theme-toggles/react'
 import { ChevronDown, Home } from 'lucide-react'
 import { MonitorScreen } from './screens/MonitorScreen'
 import { ImportScreen } from './screens/ImportScreen'
+import { PresentationScreen } from './screens/PresentationScreen'
 import { ActivityAnimatedIcon } from './icons/ActivityAnimatedIcon'
 import { ImportAnimatedIcon } from './icons/ImportAnimatedIcon'
 import { ChartSplineAnimatedIcon } from './icons/ChartSplineAnimatedIcon'
+import { CircleHelpAnimatedIcon } from './icons/CircleHelpAnimatedIcon'
 import './App.css'
 
 const THEME_STORAGE_KEY = 'deepflow-theme'
@@ -20,6 +22,21 @@ function getSystemTheme() {
 
 function getReducedMotion() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
+}
+
+function getScreenFromPathname(pathname) {
+  const normalized = (pathname || '/').replace(/\/+$/, '') || '/'
+  if (normalized === '/monitor') return 'monitor'
+  if (normalized === '/import') return 'import'
+  if (normalized === '/presentation') return 'presentation'
+  return 'home'
+}
+
+function getPathForScreen(screen) {
+  if (screen === 'monitor') return '/monitor'
+  if (screen === 'import') return '/import'
+  if (screen === 'presentation') return '/presentation'
+  return '/'
 }
 
 function ThemeOverlay({ state }) {
@@ -73,6 +90,30 @@ const STRINGS = {
     statNow: 'Now',
     unitMmhg: 'mmHg',
     comingSoon: 'Coming soon.',
+    presentationTitle: 'Presentation',
+    presentationLead: 'A quick overview of DeepFlow — use arrows or space to move through slides.',
+    presentationHint: 'Tip: Arrow keys / Space / Page Up/Down all work. Click to advance.',
+    presentationNavAria: 'Slide navigation',
+    presentationPrev: 'Previous',
+    presentationNext: 'Next',
+    presentationSlideAria: 'Slide',
+    presentationSlide1Bullet1: 'Import files for offline review and analysis.',
+    presentationSlide1Bullet2: 'Connect to a bedside device for live streaming.',
+    presentationSlide1Bullet3: 'Keep the UI clean, readable, and fast.',
+    presentationSlide2Title: 'Import workflow',
+    presentationSlide2Lead: 'Drop in data and review signals with consistent layout and styling.',
+    presentationSlide2Bullet1: 'Files → validation → charts.',
+    presentationSlide2Bullet2: 'Designed for quick exploration.',
+    presentationSlide2Bullet3: 'Ready to extend with processing steps.',
+    presentationSlide3Title: 'Live monitoring',
+    presentationSlide3Lead: 'Connect to a receiver and view live ABP / ICP traces with summary stats.',
+    presentationSlide3Bullet1: 'WebSocket streaming with lightweight UI.',
+    presentationSlide3Bullet2: 'Per-signal panels and summary stats.',
+    presentationSlide3Bullet3: 'Connection indicator for quick status.',
+    presentationSlide4Title: 'Next steps',
+    presentationSlide4Lead: 'Iterate: add more slides and wire your presenter controls as needed.',
+    presentationSlide4Bullet1: 'Add speaker notes / remote control hooks.',
+    presentationSlide4Bullet2: 'Export to a standalone deck later if desired.',
   },
   cs: {
     brandSubtitle: 'Pracovní postupy pro lékařská data: analýza a monitoring.',
@@ -94,6 +135,30 @@ const STRINGS = {
     statNow: 'Teď',
     unitMmhg: 'mmHg',
     comingSoon: 'Již brzy.',
+    presentationTitle: 'Prezentace',
+    presentationLead: 'Rychlý přehled DeepFlow — použijte šipky nebo mezerník pro posun.',
+    presentationHint: 'Tip: fungují šipky / mezerník / Page Up/Down. Kliknutím přejdete dál.',
+    presentationNavAria: 'Navigace snímků',
+    presentationPrev: 'Zpět',
+    presentationNext: 'Další',
+    presentationSlideAria: 'Snímek',
+    presentationSlide1Bullet1: 'Importujte soubory pro offline kontrolu a analýzu.',
+    presentationSlide1Bullet2: 'Připojte zařízení u lůžka pro živý stream.',
+    presentationSlide1Bullet3: 'Čisté, čitelné a rychlé UI.',
+    presentationSlide2Title: 'Import workflow',
+    presentationSlide2Lead: 'Načtěte data a prohlížejte signály v konzistentním rozložení.',
+    presentationSlide2Bullet1: 'Soubory → validace → grafy.',
+    presentationSlide2Bullet2: 'Navrženo pro rychlou exploraci.',
+    presentationSlide2Bullet3: 'Připravené na další zpracování.',
+    presentationSlide3Title: 'Živý monitoring',
+    presentationSlide3Lead: 'Připojte receiver a sledujte ABP / ICP v reálném čase se statistikami.',
+    presentationSlide3Bullet1: 'WebSocket stream + lehké UI.',
+    presentationSlide3Bullet2: 'Panely po signálech a souhrn.',
+    presentationSlide3Bullet3: 'Indikátor připojení pro rychlý status.',
+    presentationSlide4Title: 'Další kroky',
+    presentationSlide4Lead: 'Iterujte: přidejte více snímků a napojte presenter ovládání dle potřeby.',
+    presentationSlide4Bullet1: 'Poznámky řečníka / hooky pro dálkové ovládání.',
+    presentationSlide4Bullet2: 'Později export do samostatného decku.',
   },
 }
 
@@ -112,7 +177,7 @@ function App() {
     const saved = localStorage.getItem(LANG_STORAGE_KEY)
     return saved === 'cs' ? 'cs' : 'en'
   })
-  const [screen, setScreen] = useState('home')
+  const [screen, setScreen] = useState(() => getScreenFromPathname(window.location.pathname))
   const [trayState, setTrayState] = useState({ collapsed: false, reason: null })
   const scrollStateRef = useRef({ lastY: 0 })
   const trayInteractionRef = useRef({ suppressUntil: 0, lastManualOpenY: 0 })
@@ -121,6 +186,7 @@ function App() {
   const brandIconRef = useRef(null)
   const importIconRef = useRef(null)
   const activityIconRef = useRef(null)
+  const helpIconRef = useRef(null)
 
   const [overlayState, setOverlayState] = useState({
     isToggled: initial.theme === 'dark',
@@ -134,6 +200,9 @@ function App() {
     runId: 0,
   })
   const [contentIsHidden, setContentIsHidden] = useState(false)
+  const [langSwapIsHidden, setLangSwapIsHidden] = useState(false)
+  const langSwapTimeoutRef = useRef({ swap: 0 })
+  const popNavTimeoutRef = useRef({ id: 0 })
 
   const motionDurationMs = useMemo(
     () => (getReducedMotion() ? 0 : THEME_TOGGLE_DURATION_MS),
@@ -158,6 +227,36 @@ function App() {
   }, [lang])
 
   useEffect(() => {
+    return () => {
+      window.clearTimeout(langSwapTimeoutRef.current.swap)
+      window.clearTimeout(popNavTimeoutRef.current.id)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = getScreenFromPathname(window.location.pathname)
+      if (next === screen) return
+
+      window.clearTimeout(popNavTimeoutRef.current.id)
+
+      if (fadeDurationMs === 0) {
+        setScreen(next)
+        return
+      }
+
+      setContentIsHidden(true)
+      popNavTimeoutRef.current.id = window.setTimeout(() => {
+        setScreen(next)
+        setContentIsHidden(false)
+      }, fadeDurationMs)
+    }
+
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [fadeDurationMs, screen])
+
+  useEffect(() => {
     if (isUserSelectedTheme) return
     const mql = window.matchMedia?.('(prefers-color-scheme: dark)')
     if (!mql) return
@@ -179,6 +278,24 @@ function App() {
   const isDark = theme === 'dark'
   const t = (key) => STRINGS[lang]?.[key] ?? STRINGS.en[key] ?? key
 
+  const switchLanguageWithFade = (nextLang) => {
+    if (nextLang === lang) return
+
+    const durationMs = fadeDurationMs
+    window.clearTimeout(langSwapTimeoutRef.current.swap)
+
+    if (durationMs === 0) {
+      setLang(nextLang)
+      return
+    }
+
+    setLangSwapIsHidden(true)
+    langSwapTimeoutRef.current.swap = window.setTimeout(() => {
+      setLang(nextLang)
+      setLangSwapIsHidden(false)
+    }, durationMs)
+  }
+
   const navigateWithWipe = (nextScreen) => {
     if (!navOverlay.isInteractive) return
     const durationMs = motionDurationMs
@@ -189,7 +306,10 @@ function App() {
       setNavOverlay((s) => ({ isActive: true, isInteractive: false, runId: s.runId + 1 }))
 
       const halfway = window.setTimeout(
-        () => setScreen(nextScreen),
+        () => {
+          setScreen(nextScreen)
+          window.history.pushState({}, '', getPathForScreen(nextScreen))
+        },
         Math.max(0, durationMs * 0.35)
       )
 
@@ -208,6 +328,7 @@ function App() {
         window.clearTimeout(reveal)
         window.clearTimeout(done)
         setScreen(nextScreen)
+        window.history.pushState({}, '', getPathForScreen(nextScreen))
         setNavOverlay((s) => ({ ...s, isActive: false, isInteractive: true }))
         setContentIsHidden(false)
       }
@@ -310,11 +431,23 @@ function App() {
 
               <button
                 type="button"
+                className="icon-button"
+                aria-label="Open presentation"
+                onMouseEnter={() => helpIconRef.current?.startAnimation?.()}
+                onMouseLeave={() => helpIconRef.current?.stopAnimation?.()}
+                onClick={() => navigateWithWipe('presentation')}
+                disabled={screen === 'presentation'}
+              >
+                <CircleHelpAnimatedIcon ref={helpIconRef} size={18} aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
                 className="lang-toggle"
                 aria-label={lang === 'en' ? 'Switch to Czech' : 'Switch to English'}
                 onClick={() => {
                   const next = lang === 'en' ? 'cs' : 'en'
-                  setLang(next)
+                  switchLanguageWithFade(next)
                 }}
               >
                 <span className="lang-pill" data-lang={lang} aria-hidden="true" />
@@ -378,7 +511,7 @@ function App() {
       </header>
 
       <div
-        className={contentIsHidden ? 'app-content app-content--hidden' : 'app-content'}
+        className={contentIsHidden || langSwapIsHidden ? 'app-content app-content--hidden' : 'app-content'}
         style={{ '--content-fade-duration': `${fadeDurationMs}ms` }}
       >
         {screen === 'home' ? (
@@ -434,9 +567,13 @@ function App() {
           <main className="monitor" aria-label={t('monitorAria')}>
             <MonitorScreen t={t} />
           </main>
-        ) : (
+        ) : screen === 'import' ? (
           <main className="import" aria-label={t('importTitle')}>
             <ImportScreen t={t} />
+          </main>
+        ) : (
+          <main className="presentation-screen" aria-label={t('presentationTitle')}>
+            <PresentationScreen t={t} />
           </main>
         )}
         <footer className="app-footer">
