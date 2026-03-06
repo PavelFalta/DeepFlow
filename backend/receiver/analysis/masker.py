@@ -3,7 +3,7 @@ import numpy as np
 import torch
 import os
 from .base import BaseAnalyzer
-from ..masker_model.model import load_trained_model
+from masker_model.model import load_trained_model
 
 class MaskerAnalyzer(BaseAnalyzer):
     def __init__(self, window_size: int = 1000):

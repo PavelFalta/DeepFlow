@@ -2,6 +2,9 @@
 # https://hub.docker.com/_/python
 FROM python:3.14-slim
 
+# Install curl for healthcheck
+RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
+
 # Allow statements and log messages to immediately appear in the logs
 ENV PYTHONUNBUFFERED=True
 
