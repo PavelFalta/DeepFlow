@@ -3,8 +3,8 @@ from typing import Dict, Any
 from .base import BaseAnalyzer
 
 class ThresholdAnalyzer(BaseAnalyzer):
-    def __init__(self, window_size: int = 100, threshold: float = 3.0):
-        super().__init__(window_size)
+    def __init__(self, window_size: int = 100, threshold: float = 3.0, signal_type: str = "icp"):
+        super().__init__(window_size, signal_type=signal_type)
         self.threshold = threshold
 
     def analyze(self) -> Dict[str, Any]:

@@ -35,8 +35,12 @@ async def get_simon_data_stream(
             while prime_count < 1000:
                 msg = await simon_ws.recv()
                 data_point = json.loads(msg)
-                # Prime the manager with these points (don't send them yet, or send them as a block if you prefer)
-                manager.process_chunk([float(data_point.get("icp", 0.0))], method=method)
+                
+                icp_p = float(data_point.get("icp", 0.0))
+                abp_p = float(data_point.get("art", 0.0))
+                
+                # Prime the manager with both signals
+                manager.process_chunk({"icp": [icp_p], "abp": [abp_p]}, method=method)
                 prime_count += 1
             
             logger.info(f"Priming complete for {bed_id}. Starting immediate broadast.")
@@ -47,26 +51,18 @@ async def get_simon_data_stream(
                 icp_val = float(data_point.get("icp", 0.0))
                 abp_val = float(data_point.get("art", 0.0))
                 
-                # 2. DATA NORMALIZATION (Z-SCORE)
-                # We normalize the point for the model using window stats
-                # Note: manager.analyzers['masker_model'] keeps track of mean/std internally
-                analyzer = manager.analyzers.get("masker_model")
-                mean = analyzer.mean if analyzer else 0.0
-                std = analyzer.std if analyzer else 1.0
+                # 2. DATA NORMALIZATION & MODEL ROUTING
+                # The manager now uses its analyzers' signal_type to pick from this map
+                signals_map = {"icp": [icp_val], "abp": [abp_val]}
+                analysis_results = manager.process_chunk(signals_map, method=method)
                 
-                icp_norm = (icp_val - mean) / (std + 1e-6)
-                
-                # 3. PUT INTO MODEL
-                # We pass the raw val, but the analyzer handles normalization internally
-                analysis_results = manager.process_chunk([icp_val], method=method)
-                
-                # 4. REVERSE NORMALIZATION (Mental check or verification)
-                # Re-calculate to show that icp_denorm == icp_val
-                icp_denorm = (icp_norm * std) + mean
+                # Reverse normalization logic (for display/visual check)
+                # We'll use the 'masker_model' or any registered model's stats if needed
+                # For now, let's keep sending raw vals while the analysis object carries the scores
                 
                 payload = {
                     "bed_id": bed_id,
-                    "icp": icp_denorm,  # Sending the 'reversed' value
+                    "icp": icp_val,
                     "abp": abp_val,
                     "analysis": analysis_results,
                     "frequency_hz": 100
