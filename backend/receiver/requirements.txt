@@ -4,6 +4,8 @@ websockets
 httpx
 pydantic-settings
 numpy
+torch
+h5py
 pytest
 pytest-asyncio
 

@@ -1,6 +1,7 @@
 from typing import List, Dict, Any
 from .base import BaseAnalyzer
 from .threshold import ThresholdAnalyzer
+from .masker import MaskerAnalyzer
 from core.logger import get_logger
 
 logger = get_logger("analysis_manager")
@@ -9,7 +10,8 @@ class AnalysisManager:
     def __init__(self):
         # Register new modular analyzers here
         self.analyzers: Dict[str, BaseAnalyzer] = {
-            "z_score_anomaly": ThresholdAnalyzer(window_size=100, threshold=3.5)
+            "z_score_anomaly": ThresholdAnalyzer(window_size=100, threshold=3.5),
+            "masker_model": MaskerAnalyzer(window_size=1000)
         }
         
     def process_chunk(self, chunk: List[float], method: str | None = None) -> Dict[str, Any]:

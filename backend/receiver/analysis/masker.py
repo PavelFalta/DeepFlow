@@ -1,0 +1,56 @@
+from typing import Dict, Any
+import numpy as np
+import torch
+import os
+from .base import BaseAnalyzer
+from ..masker_model.model import load_trained_model
+
+class MaskerAnalyzer(BaseAnalyzer):
+    def __init__(self, window_size: int = 1000):
+        super().__init__(window_size)
+        
+        # Determine the path to the model checkpoint
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        checkpoint_path = os.path.join(current_dir, "..", "masker_model", "temporal_mil_model.pt")
+        
+        # Load the model
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        try:
+            self.model, self.ckpt = load_trained_model(checkpoint_path, device=self.device)
+            self.sigmoid_temp = float(self.ckpt.get("sigmoid_temp", 2.0))
+            self.pool_beta = float(self.ckpt.get("pool_beta", 3.0))
+            self.model_loaded = True
+        except Exception as e:
+            print(f"Error loading masker model: {e}")
+            self.model_loaded = False
+
+    def analyze(self) -> Dict[str, Any]:
+        if not self.model_loaded:
+            return {"anomaly": False, "reason": "Model not loaded", "status": "error"}
+
+        if len(self.buffer) < self.window_size:
+            return {"anomaly": False, "reason": "Not enough data yet", "status": "buffering"}
+
+        # Prepare signal
+        signal = np.asarray(self.buffer, dtype=np.float32)
+        signal = np.nan_to_num(signal, nan=0.0, posinf=0.0, neginf=0.0)
+        
+        # Perform normalization like in model.py build_samples
+        mean = float(signal.mean())
+        std = float(signal.std())
+        if std > 0:
+            signal = (signal - mean) / (std + 1e-6)
+            
+        # Run inference
+        with torch.no_grad():
+            x = torch.from_numpy(signal).unsqueeze(0).unsqueeze(0).to(self.device)
+            segment_pred, mask_probs = self.model(x, sigmoid_temp=self.sigmoid_temp, pool_beta=self.pool_beta)
+            
+            score = float(segment_pred.item())
+            # mask = mask_probs.squeeze(0).detach().cpu().numpy()
+            
+        return {
+            "anomaly": score > 0.5,
+            "anomaly_score": score,
+            "status": "processing"
+        }
