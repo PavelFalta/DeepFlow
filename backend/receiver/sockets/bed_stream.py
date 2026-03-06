@@ -70,6 +70,31 @@ async def get_simon_data_stream(bed_id: str, manager: AnalysisManager, method: s
         except:
             pass
 
+async def proxy_simon_data(bed_id: str, websocket: WebSocket):
+    """
+    Directly pipes data from Simon to the client without buffering or analysis.
+    """
+    simon_ws_url = settings.EXTERNAL_API_URL.replace("http://", "ws://") + f"/pick-bed/{bed_id}"
+    try:
+        logger.info(f"Proxy connecting to {simon_ws_url}")
+        async with websockets.connect(simon_ws_url) as simon_ws:
+            async for message in simon_ws:
+                # Directly forward the raw message string (JSON from Simon)
+                await websocket.send_text(message)
+    except (websockets.exceptions.ConnectionClosed, WebSocketDisconnect):
+        logger.info(f"Proxy connection closed for {bed_id}")
+    except Exception as e:
+        logger.error(f"Proxy error for {bed_id}: {e}")
+
+@router.websocket("/ws/bed/{bed_id}")
+async def bed_proxy_endpoint(websocket: WebSocket, bed_id: str):
+    """
+    Proxy endpoint for raw simulator data.
+    URL: ws://localhost:8000/ws/bed/{bed_id}
+    """
+    await websocket.accept()
+    await proxy_simon_data(bed_id, websocket)
+
 @router.websocket("/ws/bed-analysis/{bed_id}")
 async def bed_analysis_endpoint(websocket: WebSocket, bed_id: str, method: str | None = None):
     """
