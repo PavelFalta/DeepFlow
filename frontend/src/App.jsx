@@ -5,7 +5,7 @@ import { Classic } from '@theme-toggles/react'
 import { ChevronDown, Home } from 'lucide-react'
 import { MonitorScreen } from './screens/MonitorScreen'
 import { ImportScreen } from './screens/ImportScreen'
-import { PresentationScreen } from './screens/PresentationScreen'
+import PresentationModal from './components/PresentationModal'
 import { ActivityAnimatedIcon } from './icons/ActivityAnimatedIcon'
 import { ImportAnimatedIcon } from './icons/ImportAnimatedIcon'
 import { ChartSplineAnimatedIcon } from './icons/ChartSplineAnimatedIcon'
@@ -122,6 +122,13 @@ const STRINGS = {
     loadingQuote3: 'Warming up stream buffers…',
     loadingQuote4: 'Loading model weights…',
     loadingQuote5: 'Synchronizing processed trace…',
+    presentationParagraph1: 'In clinical practice, doctors rely on parameters computed from ICP and ABP signals for formulating treatment strategy.',
+    presentationParagraph2: 'Anomalies in these signals can render the computed parameters compromised.',
+    presentationParagraph3: 'DeepFlow provides automatic anomaly detection and removal in ICP and ABP signals in real time using deep learning.',
+    comic1Alt: 'Comic 1',
+    comic2Alt: 'Comic 2',
+    comic3Alt: 'Comic 3',
+    closeButtonAria: 'Close modal',
   },
   cs: {
     brandSubtitle: 'Pracovní postupy pro lékařská data: analýza a monitoring.',
@@ -169,12 +176,23 @@ const STRINGS = {
     presentationSlide4Bullet2: 'Později export do samostatného decku.',
     presentationSlideComicsTitle: 'DeepFlow v praxi',
     presentationSlideComicsLead: 'Krátký příběh: signály → anomálie → oprava v reálném čase.',
+<<<<<<< HEAD
     loadingTitle: 'Příprava živého monitoru',
     loadingQuote1: 'Navazuji bezpečné spojení…',
     loadingQuote2: 'Připojuji se k monitoru u lůžka…',
     loadingQuote3: 'Zahřívám stream buffery…',
     loadingQuote4: 'Načítám váhy modelu…',
     loadingQuote5: 'Synchronizuji zpracovanou křivku…',
+=======
+    // PresentationModal specific
+    presentationParagraph1: 'V klinické praxi se lékaři spoléhají na parametry vypočítané ze signálů ICP a ABP při formulaci léčebné strategie.',
+    presentationParagraph2: 'Anomálie v těchto signálech mohou ohrozit správnost vypočítaných parametrů.',
+    presentationParagraph3: 'DeepFlow umožňuje automatickou detekci a odstranění anomálií v signálech ICP a ABP v reálném čase pomocí hlubokého učení.',
+    comic1Alt: 'Komiks 1',
+    comic2Alt: 'Komiks 2',
+    comic3Alt: 'Komiks 3',
+    closeButtonAria: 'Zavřít modální okno',
+>>>>>>> 54292b6 (redo the presentation screen)
   },
 }
 
@@ -193,6 +211,7 @@ function App() {
     const saved = localStorage.getItem(LANG_STORAGE_KEY)
     return saved === 'cs' ? 'cs' : 'en'
   })
+  const [showPresentationModal, setShowPresentationModal] = useState(true)
   const [screen, setScreen] = useState(() => getScreenFromPathname(window.location.pathname))
   const [trayState, setTrayState] = useState({ collapsed: false, reason: null })
   const scrollStateRef = useRef({ lastY: 0 })
@@ -451,8 +470,7 @@ function App() {
                 aria-label="Open presentation"
                 onMouseEnter={() => helpIconRef.current?.startAnimation?.()}
                 onMouseLeave={() => helpIconRef.current?.stopAnimation?.()}
-                onClick={() => navigateWithWipe('presentation')}
-                disabled={screen === 'presentation'}
+                onClick={() => setShowPresentationModal(true)}
               >
                 <CircleHelpAnimatedIcon ref={helpIconRef} size={18} aria-hidden="true" />
               </button>
@@ -587,16 +605,13 @@ function App() {
           <main className="import" aria-label={t('importTitle')}>
             <ImportScreen t={t} />
           </main>
-        ) : (
-          <main className="presentation-screen" aria-label={t('presentationTitle')}>
-            <PresentationScreen t={t} />
-          </main>
-        )}
+        ) : null}
         <footer className="app-footer">
           <span className="footer-text">DeepFlow</span>
         </footer>
       </div>
 
+      <PresentationModal isOpen={showPresentationModal} onClose={() => setShowPresentationModal(false)} t={t} lang={lang} />
       <ThemeOverlay state={overlayState} />
       {navOverlay.isActive ? (
         <NavOverlay runId={navOverlay.runId} durationMs={motionDurationMs} />
