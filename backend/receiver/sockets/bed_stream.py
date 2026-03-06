@@ -12,7 +12,8 @@ logger = get_logger("bed_stream_sockets")
 
 async def get_simon_data_stream(bed_id: str, manager: AnalysisManager, method: str | None, websocket: WebSocket, send_raw: bool = True):
     """
-    Helper to connect to simon and stream data to the frontend.
+    Helper to connect to simon and stream data to the frontend at 100Hz.
+    Splits the raw stream into separate ICP and ABP channels.
     """
     # Derived WS URL from EXTERNAL_API_URL (e.g. http://simon:8000 -> ws://simon:8000/pick-bed/{id})
     simon_ws_url = settings.EXTERNAL_API_URL.replace("http://", "ws://") + f"/pick-bed/{bed_id}"
@@ -22,21 +23,31 @@ async def get_simon_data_stream(bed_id: str, manager: AnalysisManager, method: s
         async with websockets.connect(simon_ws_url) as simon_ws:
             logger.info(f"Successfully connected to simulator for bed {bed_id}")
             
-            chunk_buffer = []
+            icp_buffer = []
+            abp_buffer = []
 
             async for message in simon_ws:
                 data_point = json.loads(message)
-                val = data_point.get("icp", 0.0)
-                chunk_buffer.append(float(val))
+                
+                # Split signals
+                icp_val = float(data_point.get("icp", 0.0))
+                abp_val = float(data_point.get("art", 0.0)) # 'art' is used in simon for ABP
+                
+                icp_buffer.append(icp_val)
+                abp_buffer.append(abp_val)
 
-                if len(chunk_buffer) >= 10:
-                    analysis_results = manager.process_chunk(chunk_buffer, method=method)
+                # Process and send in 10-point chunks (every 0.1s at 100Hz)
+                if len(icp_buffer) >= 10:
+                    # Run analysis primarily on ICP
+                    analysis_results = manager.process_chunk(icp_buffer, method=method)
                     
                     if send_raw:
                         payload = {
                             "bed_id": bed_id,
-                            "data_chunk": chunk_buffer,
-                            "analysis": analysis_results
+                            "icp_chunk": icp_buffer,
+                            "abp_chunk": abp_buffer,
+                            "analysis": analysis_results,
+                            "frequency_hz": 100
                         }
                     else:
                         payload = {
@@ -45,7 +56,10 @@ async def get_simon_data_stream(bed_id: str, manager: AnalysisManager, method: s
                         }
                     
                     await websocket.send_json(payload)
-                    chunk_buffer = []
+                    
+                    # Clear buffers for the next chunk
+                    icp_buffer = []
+                    abp_buffer = []
 
     except (websockets.exceptions.ConnectionClosed, WebSocketDisconnect):
         logger.info(f"Connection closed for bed {bed_id}")
