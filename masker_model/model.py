@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from loaderv2 import FolderExtractor, Segment
 
-DATA_DIR = "/home/pavel/data/"
+DATA_DIR = "/home/pavel/Downloads/data/"
 MODE = "art"
 SAMPLE_LEN = 1000
 BATCH_SIZE = 32
@@ -29,6 +29,7 @@ POOL_BETA = 3.0
 SMOOTH_KERNEL = 11
 LOWPASS_WINDOW = 5
 PATIENCE = 10
+CHECKPOINT_PATH = "temporal_mil_model.pt"
 
 @dataclass
 class Sample:
@@ -111,6 +112,41 @@ class TemporalMILModel(nn.Module):
         alpha = torch.softmax(probs * pool_beta, dim=1)
         segment_pred = torch.sum(alpha * probs, dim=1)
         return segment_pred, probs
+
+
+def save_trained_model(model: nn.Module, path: str) -> None:
+    """
+    Saves a pickled checkpoint via torch.save (pickle under the hood).
+
+    We store state_dict (recommended for PyTorch) plus the minimal metadata
+    needed to reproduce inference-time preprocessing and model init.
+    """
+    payload = {
+        "format": "deepflow.masker_model.checkpoint",
+        "version": 1,
+        "model_class": "TemporalMILModel",
+        "model_kwargs": {"in_channels": 1},
+        "sample_len": SAMPLE_LEN,
+        "sigmoid_temp": SIGMOID_TEMP,
+        "pool_beta": POOL_BETA,
+        "state_dict": model.state_dict(),
+    }
+    torch.save(payload, path)
+    print(f"Saved trained model checkpoint to {path}")
+
+
+def load_trained_model(
+    path: str,
+    device: torch.device | None = None,
+) -> Tuple[TemporalMILModel, dict]:
+    device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ckpt = torch.load(path, map_location=device)
+    model_kwargs = ckpt.get("model_kwargs") or {"in_channels": 1}
+    model = TemporalMILModel(**model_kwargs)
+    model.load_state_dict(ckpt["state_dict"])
+    model.to(device)
+    model.eval()
+    return model, ckpt
 
 
 def smoothness_penalty(mask: torch.Tensor) -> torch.Tensor:
@@ -275,6 +311,7 @@ def main() -> None:
     model = TemporalMILModel().to(device)
 
     train_model(model, train_loader, val_loader, device)
+    save_trained_model(model, CHECKPOINT_PATH)
     plot_localization(model, val_dataset, device, num_examples=500, output_dir="plots")
 
 
