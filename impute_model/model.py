@@ -25,7 +25,7 @@ from loaderv2 import FolderExtractor, Segment  # noqa: E402
 
 
 DATA_DIR = "/home/pavel/Downloads/data/"
-MODE = "art"  # "art" or "icp"
+MODE = "icp"  # "art" or "icp"
 SAMPLE_LEN = 1000
 BATCH_SIZE = 64
 EPOCHS = 150
@@ -38,7 +38,7 @@ LATENT_DIM = 32
 LAMBDA_OBS = 0.05  # weight for reconstruction on non-corrupted points
 
 CHECKPOINT_DIR = Path(__file__).resolve().parent
-PLOTS_DIR = CHECKPOINT_DIR / "plots"
+PLOTS_DIR = CHECKPOINT_DIR / f"plots_{MODE}"
 
 # Pre-generated mask bank (stabilizes training + enables "hard" masks)
 USE_MASK_BANK = True
@@ -70,7 +70,7 @@ def build_good_samples(segments: Iterable[Segment]) -> List[Sample]:
         signal = np.asarray(segment.data, dtype=np.float32)
         signal = np.nan_to_num(signal, nan=0.0, posinf=0.0, neginf=0.0)
 
-        if float(signal.mean()) < 10.0:
+        if float(signal.mean()) > 50.0:
             filtered_out_mean += 1
             continue
         if signal.shape[0] != SAMPLE_LEN:
