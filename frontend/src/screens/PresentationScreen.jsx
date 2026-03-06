@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 
 import exampleImage from '../assets/image.png'
+import deepflowComicsImage from '../assets/deepflow_comics.jpg'
+
+const MotionDiv = motion.div
+const MotionSection = motion.section
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
@@ -37,6 +41,7 @@ export function PresentationScreen({ t }) {
         media: {
           src: exampleImage,
           alt: 'Example image',
+          fit: 'contain',
         },
       },
       {
@@ -50,6 +55,18 @@ export function PresentationScreen({ t }) {
         lead: t('presentationSlide4Lead'),
         bullets: [t('presentationSlide4Bullet1'), t('presentationSlide4Bullet2')],
         transitionAxis: 'y',
+      },
+      {
+        title: t('presentationSlideComicsTitle'),
+        lead: t('presentationSlideComicsLead'),
+        bullets: [],
+        transitionAxis: 'y',
+        layout: 'media',
+        media: {
+          src: deepflowComicsImage,
+          alt: 'DeepFlow comics: signals, anomalies, and real-time correction',
+          fit: 'contain',
+        },
       },
     ],
     [t]
@@ -146,13 +163,13 @@ export function PresentationScreen({ t }) {
           disabled={!canGoNext}
         />
 
-        <motion.div
+        <MotionDiv
           className="deck-card"
           animate={{ rotateZ: tiltDeg }}
           transition={{ type: 'spring', stiffness: 280, damping: 22, mass: 0.6 }}
         >
           <AnimatePresence mode="wait" initial={false} custom={{ direction, axis: transitionAxis }}>
-            <motion.section
+            <MotionSection
               key={safeIndex}
               className="slide"
               aria-label={`${t('presentationSlideAria')} ${safeIndex + 1}`}
@@ -173,25 +190,40 @@ export function PresentationScreen({ t }) {
               }}
               transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
             >
-              <div className={slide.media ? 'slide-grid' : 'slide-grid slide-grid--text'}>
+              <div
+                className={
+                  slide.layout === 'media'
+                    ? 'slide-grid slide-grid--media'
+                    : slide.media
+                      ? 'slide-grid'
+                      : 'slide-grid slide-grid--text'
+                }
+              >
                 <div className="slide-text">
                   <h1 className="slide-title">{slide.title}</h1>
-                  <p className="slide-lead">{slide.lead}</p>
-                  <ul className="slide-bullets">
-                    {slide.bullets.map((b, i) => (
-                      <li key={i}>{b}</li>
-                    ))}
-                  </ul>
+                  {slide.lead ? <p className="slide-lead">{slide.lead}</p> : null}
+                  {slide.bullets?.length ? (
+                    <ul className="slide-bullets">
+                      {slide.bullets.map((b, i) => (
+                        <li key={i}>{b}</li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
                 {slide.media ? (
                   <figure className="slide-media">
-                    <img className="slide-media-img" src={slide.media.src} alt={slide.media.alt} />
+                    <img
+                      className="slide-media-img"
+                      src={slide.media.src}
+                      alt={slide.media.alt}
+                      style={{ objectFit: slide.media.fit || 'contain' }}
+                    />
                   </figure>
                 ) : null}
               </div>
-            </motion.section>
+            </MotionSection>
           </AnimatePresence>
-        </motion.div>
+        </MotionDiv>
 
         <div className="presentation-counter presentation-counter--bottom" aria-hidden="true">
           {safeIndex + 1} / {slides.length}

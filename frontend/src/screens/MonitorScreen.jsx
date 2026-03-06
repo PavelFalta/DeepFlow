@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { SciChartReact } from 'scichart-react'
-import { createAbpDualTraceChart, createIcpDualTraceChart } from '../monitor/createDualTraceChart'
 import { WifiStatusIcon } from '../icons/WifiStatusIcon'
 import { listBeds, getReceiverWsBase } from '../api/receiver'
+import { UPlotSignalChart } from '../components/UPlotSignalChart'
 
 export function MonitorScreen({ t }) {
   const abpChartRef = useRef(null)
@@ -25,9 +24,6 @@ export function MonitorScreen({ t }) {
   const wifiStatus = connection.status === 'connected' ? 'connected' : 'connecting'
 
   const bedOptions = useMemo(() => beds.map((b) => ({ id: String(b), label: String(b) })), [beds])
-  const initAbpChart = useMemo(() => createAbpDualTraceChart(), [])
-  const initIcpChart = useMemo(() => createIcpDualTraceChart(), [])
-
   const connectToBed = (nextBedId) => {
     setSelectedBedId(nextBedId)
     setActiveBedId(nextBedId)
@@ -171,15 +167,12 @@ export function MonitorScreen({ t }) {
               </div>
             </div>
             <div className="panel-body">
-              <SciChartReact
-                className="chart"
-                initChart={initAbpChart}
-                onInit={(initResult) => {
-                  abpChartRef.current = initResult.controls
-                  return () => {
-                    abpChartRef.current = null
-                  }
-                }}
+              <UPlotSignalChart
+                ref={abpChartRef}
+                yMin={0}
+                yMax={250}
+                colorRaw="#D97706"
+                colorProcessed="#9A3412"
               />
             </div>
           </section>
@@ -214,15 +207,12 @@ export function MonitorScreen({ t }) {
               </div>
             </div>
             <div className="panel-body">
-              <SciChartReact
-                className="chart"
-                initChart={initIcpChart}
-                onInit={(initResult) => {
-                  icpChartRef.current = initResult.controls
-                  return () => {
-                    icpChartRef.current = null
-                  }
-                }}
+              <UPlotSignalChart
+                ref={icpChartRef}
+                yMin={0}
+                yMax={50}
+                colorRaw="#0EA5A5"
+                colorProcessed="#0B5FFF"
               />
             </div>
           </section>

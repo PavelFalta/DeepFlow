@@ -1,5 +1,4 @@
 import asyncio
-import random
 import json
 import websockets
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -9,6 +8,8 @@ from core.logger import get_logger
 
 router = APIRouter()
 logger = get_logger("bed_stream_sockets")
+
+DEFAULT_METHOD = "z_score_anomaly"
 
 async def get_simon_data_stream(
     bed_id: str, 
@@ -27,25 +28,41 @@ async def get_simon_data_stream(
     
     try:
         logger.info(f"Connecting to simulator for fast-prime: {simon_ws_url}")
-        async with websockets.connect(simon_ws_url) as simon_ws:
+        async with websockets.connect(
+            simon_ws_url,
+            ping_interval=20,
+            ping_timeout=60,
+            close_timeout=5,
+            max_queue=256,
+        ) as simon_ws:
             
             # 1. PRIMING PHASE: Get first 10s of data 'immediately'
             logger.info("Priming 10s analysis window...")
-            prime_count = 0
-            while prime_count < 1000:
+            icp_prime: list[float] = []
+            abp_prime: list[float] = []
+            while len(icp_prime) < 1000:
                 msg = await simon_ws.recv()
                 data_point = json.loads(msg)
                 
                 icp_p = float(data_point.get("icp", 0.0))
                 abp_p = float(data_point.get("art", 0.0))
                 
-                # Prime the manager with both signals
-                manager.process_chunk({"icp": [icp_p], "abp": [abp_p]}, method=method)
-                prime_count += 1
+                icp_prime.append(icp_p)
+                abp_prime.append(abp_p)
             
-            logger.info(f"Priming complete for {bed_id}. Starting immediate broadast.")
+            # Prime the manager buffers in one go (keeps the event loop responsive)
+            await asyncio.to_thread(
+                manager.process_chunk,
+                {"icp": icp_prime, "abp": abp_prime},
+                method,
+            )
+
+            logger.info(f"Priming complete for {bed_id}. Starting immediate broadcast.")
             
             # 2. RUNNING PHASE: 100Hz smooth delivery
+            last_analysis_results: dict = {}
+            step = 0
+            analysis_every_n = 1 if method == DEFAULT_METHOD else 10
             async for message in simon_ws:
                 data_point = json.loads(message)
                 icp_val = float(data_point.get("icp", 0.0))
@@ -53,7 +70,16 @@ async def get_simon_data_stream(
                 
                 # 2. DATA NORMALIZATION & MODEL ROUTING
                 signals_map = {"icp": [icp_val], "abp": [abp_val]}
-                analysis_results = manager.process_chunk(signals_map, method=method)
+                step += 1
+                if step % analysis_every_n == 0:
+                    analysis_results = await asyncio.to_thread(
+                        manager.process_chunk,
+                        signals_map,
+                        method,
+                    )
+                    last_analysis_results = analysis_results
+                else:
+                    analysis_results = last_analysis_results
                 
                 # Extract completed values if they exist in the analysis results
                 # Usually named 'impute_ae_icp' and 'impute_ae_art'
@@ -68,20 +94,21 @@ async def get_simon_data_stream(
                         elif "art" in key or "abp" in key:
                             abp_completed = val
                 
-                payload = {
-                    "bed_id": bed_id,
-                    "icp": icp_val,
-                    "icp_completed": icp_completed,
-                    "abp": abp_val,
-                    "abp_completed": abp_completed,
-                    "analysis": analysis_results,
-                    "frequency_hz": 100
-                }
+                payload: dict = {"bed_id": bed_id, "analysis": analysis_results, "frequency_hz": 100}
+                if send_raw:
+                    payload.update(
+                        {
+                            "icp": icp_val,
+                            "icp_completed": icp_completed,
+                            "abp": abp_val,
+                            "abp_completed": abp_completed,
+                        }
+                    )
                 
                 await websocket.send_json(payload)
-                
-                # Keep the 100Hz cadence
-                await asyncio.sleep(0.01)
+                if smooth:
+                    # Yield to keep pings/pongs responsive under load.
+                    await asyncio.sleep(0)
 
     except (websockets.exceptions.ConnectionClosed, WebSocketDisconnect):
         logger.info(f"Stream finished for bed {bed_id}")
@@ -95,7 +122,13 @@ async def proxy_simon_data(bed_id: str, websocket: WebSocket):
     simon_ws_url = settings.EXTERNAL_API_URL.replace("http://", "ws://") + f"/pick-bed/{bed_id}"
     try:
         logger.info(f"Proxy connecting to {simon_ws_url}")
-        async with websockets.connect(simon_ws_url) as simon_ws:
+        async with websockets.connect(
+            simon_ws_url,
+            ping_interval=20,
+            ping_timeout=60,
+            close_timeout=5,
+            max_queue=256,
+        ) as simon_ws:
             async for message in simon_ws:
                 # Directly forward the raw message string (JSON from Simon)
                 await websocket.send_text(message)
@@ -127,7 +160,18 @@ async def bed_analysis_endpoint(
     logger.info(f"Incoming Full WebSocket connection request for bed_id: {bed_id} (smooth={smooth})")
     await websocket.accept()
     
-    manager = AnalysisManager()
+    requested_method = method
+    if requested_method is None:
+        method = DEFAULT_METHOD
+        load_heavy_models = False
+    elif requested_method == "all":
+        method = None  # run all analyzers (legacy behavior)
+        load_heavy_models = True
+    else:
+        method = requested_method
+        load_heavy_models = method != DEFAULT_METHOD
+
+    manager = AnalysisManager(load_heavy_models=load_heavy_models)
     if method is not None and method not in manager.analyzers:
         await websocket.send_json({"error": f"Method '{method}' not found."})
         await websocket.close()
@@ -149,7 +193,18 @@ async def bed_analysis_only_endpoint(
     logger.info(f"Incoming Lightweight WebSocket connection request for bed_id: {bed_id} (smooth={smooth})")
     await websocket.accept()
     
-    manager = AnalysisManager()
+    requested_method = method
+    if requested_method is None:
+        method = DEFAULT_METHOD
+        load_heavy_models = False
+    elif requested_method == "all":
+        method = None  # run all analyzers (legacy behavior)
+        load_heavy_models = True
+    else:
+        method = requested_method
+        load_heavy_models = method != DEFAULT_METHOD
+
+    manager = AnalysisManager(load_heavy_models=load_heavy_models)
     if method is not None and method not in manager.analyzers:
         await websocket.send_json({"error": f"Method '{method}' not found."})
         await websocket.close()

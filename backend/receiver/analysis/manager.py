@@ -9,7 +9,7 @@ from core.logger import get_logger
 logger = get_logger("analysis_manager")
 
 class AnalysisManager:
-    def __init__(self):
+    def __init__(self, load_heavy_models: bool = True):
         # Register basic analyzers
         self.analyzers: Dict[str, BaseAnalyzer] = {
             "z_score_anomaly": ThresholdAnalyzer(window_size=100, threshold=3.5, signal_type="icp")
@@ -17,6 +17,9 @@ class AnalysisManager:
         
         current_dir = os.path.dirname(os.path.abspath(__file__))
         
+        if not load_heavy_models:
+            return
+
         # 1. Discover MASKER models
         masker_dir = os.path.join(current_dir, "..", "masker_model")
         if os.path.exists(masker_dir):

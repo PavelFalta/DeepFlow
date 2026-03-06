@@ -19,4 +19,4 @@ RUN pip install --upgrade pip && \
 COPY . .
 
 # Run the simulator
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--ws-ping-interval", "30", "--ws-ping-timeout", "90"]

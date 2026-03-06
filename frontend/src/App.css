@@ -537,7 +537,7 @@
 .deck-zone {
   position: absolute;
   inset: 0 auto 0 0;
-  width: 25%;
+  width: 40%;
   border: 0;
   padding: 0;
   margin: 0;
@@ -548,14 +548,14 @@
 
 .deck-zone--right {
   inset: 0 0 0 auto;
-  width: 25%;
+  width: 40%;
   cursor: e-resize;
 }
 
 .deck-zone--safe {
   position: absolute;
-  inset: 0 auto 0 42%;
-  width: 16%;
+  inset: 0 auto 0 40%;
+  width: 20%;
   background: transparent;
   z-index: 6;
   cursor: default;
@@ -620,17 +620,20 @@
   grid-template-columns: 1fr;
 }
 
+.slide-grid--media {
+  grid-template-columns: 1fr;
+}
+
 .slide-text {
   min-width: 0;
 }
 
 .slide-media {
   margin: 0;
-  border-radius: calc(var(--radius-xl) - 2px);
-  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  background: var(--surface-2);
-  box-shadow: var(--shadow-sm);
-  padding: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   align-self: start;
 }
 
@@ -638,9 +641,11 @@
   display: block;
   width: 100%;
   height: auto;
-  max-height: 520px;
-  object-fit: contain;
-  border-radius: calc(var(--radius-lg) - 2px);
+  max-height: min(62vh, 680px);
+  border-radius: calc(var(--radius-xl) - 2px);
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  box-shadow: var(--shadow-md);
+  background: var(--surface);
 }
 
 .slide-title {
@@ -871,6 +876,24 @@
 .chart {
   width: 100%;
   height: 100%;
+}
+
+.uplot-host {
+  width: 100%;
+  height: 100%;
+}
+
+.uplot-host .uplot {
+  font-family: inherit;
+}
+
+.uplot-host .u-over,
+.uplot-host .u-under {
+  background: transparent !important;
+}
+
+.uplot-host canvas {
+  border-radius: var(--radius-xl);
 }
 
 @media (prefers-reduced-motion: reduce) {

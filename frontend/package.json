@@ -16,8 +16,7 @@
     "motion": "^12.35.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "scichart": "^5.0.178",
-    "scichart-react": "^1.0.0"
+    "uplot": "^1.6.32"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

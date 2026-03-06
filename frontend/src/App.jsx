@@ -114,6 +114,8 @@ const STRINGS = {
     presentationSlide4Lead: 'Iterate: add more slides and wire your presenter controls as needed.',
     presentationSlide4Bullet1: 'Add speaker notes / remote control hooks.',
     presentationSlide4Bullet2: 'Export to a standalone deck later if desired.',
+    presentationSlideComicsTitle: 'DeepFlow in practice',
+    presentationSlideComicsLead: 'A short story: signals → anomalies → real-time correction.',
   },
   cs: {
     brandSubtitle: 'Pracovní postupy pro lékařská data: analýza a monitoring.',
@@ -159,6 +161,8 @@ const STRINGS = {
     presentationSlide4Lead: 'Iterujte: přidejte více snímků a napojte presenter ovládání dle potřeby.',
     presentationSlide4Bullet1: 'Poznámky řečníka / hooky pro dálkové ovládání.',
     presentationSlide4Bullet2: 'Později export do samostatného decku.',
+    presentationSlideComicsTitle: 'DeepFlow v praxi',
+    presentationSlideComicsLead: 'Krátký příběh: signály → anomálie → oprava v reálném čase.',
   },
 }
 
