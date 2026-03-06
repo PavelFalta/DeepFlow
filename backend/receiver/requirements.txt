@@ -8,5 +8,5 @@ torch
 h5py
 pytest
 pytest-asyncio
-
-
+scipy
+numpy
