@@ -4,4 +4,7 @@ websockets
 httpx
 pydantic-settings
 numpy
+pytest
+pytest-asyncio
+
 
