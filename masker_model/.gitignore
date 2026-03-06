@@ -1,3 +1,5 @@
 .venv/
 plots/
+plots_icp/
 __pycache__/
+masks.csv
