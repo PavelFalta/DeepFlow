@@ -35,22 +35,33 @@ class MaskerAnalyzer(BaseAnalyzer):
         signal = np.asarray(self.buffer, dtype=np.float32)
         signal = np.nan_to_num(signal, nan=0.0, posinf=0.0, neginf=0.0)
         
-        # Perform normalization like in model.py build_samples
-        mean = float(signal.mean())
-        std = float(signal.std())
-        if std > 0:
-            signal = (signal - mean) / (std + 1e-6)
+        # We already have mean/std from process() but we can use them for normalization
+        mean = self.mean
+        std = self.std
+        
+        # Normalize for model
+        signal_norm = (signal - mean) / (std + 1e-6)
             
         # Run inference
         with torch.no_grad():
-            x = torch.from_numpy(signal).unsqueeze(0).unsqueeze(0).to(self.device)
+            x = torch.from_numpy(signal_norm).unsqueeze(0).unsqueeze(0).to(self.device)
             segment_pred, mask_probs = self.model(x, sigmoid_temp=self.sigmoid_temp, pool_beta=self.pool_beta)
             
             score = float(segment_pred.item())
-            # mask = mask_probs.squeeze(0).detach().cpu().numpy()
+            # Get the confidence for the MOST RECENT point in the window
+            # mask_probs has shape (batch, seq_len) after squeeze(1) in model.py
+            latest_mask_val = float(mask_probs[0, -1].item())
             
+        # "Reverse normalization" for the mask to put it back in signal units (mean + std*val)
+        # This allows the frontend to plot the mask on the same scale as the ICP
+        mask_in_signal_units = (latest_mask_val * std) + mean
+
         return {
             "anomaly": score > 0.5,
             "anomaly_score": score,
+            "mask_value": latest_mask_val,
+            "mask_denorm": mask_in_signal_units,
+            "mean": mean,
+            "std": std,
             "status": "processing"
         }
