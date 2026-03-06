@@ -63,6 +63,11 @@
 
 .modal-body {
   margin-top: 20px;
+  transition: opacity 0.25s ease-in-out; /* Smooth transition for fade effect */
+}
+
+.modal-body.fade-out {
+  opacity: 0;
 }
 
 .modal-body p {
@@ -75,4 +80,39 @@
   margin: 20px auto 15px auto; /* Top margin, horizontal auto for centering, bottom margin */
   max-width: 100%;
   height: auto;
+  width: 100%;
+}
+
+.modal-navigation {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 20px;
+  padding-top: 15px;
+  border-top: 1px solid #eee;
+}
+
+.modal-navigation button {
+  background-color: #007bff;
+  color: white;
+  border: none;
+  padding: 10px 15px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 16px;
+  transition: background-color 0.2s ease;
+}
+
+.modal-navigation button:hover:not(:disabled) {
+  background-color: #0056b3;
+}
+
+.modal-navigation button:disabled {
+  background-color: #cccccc;
+  cursor: not-allowed;
+}
+
+.modal-navigation span {
+  font-size: 16px;
+  color: #555;
 }
