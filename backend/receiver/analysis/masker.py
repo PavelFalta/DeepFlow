@@ -61,6 +61,7 @@ class MaskerAnalyzer(BaseAnalyzer):
             "anomaly": score > 0.5,
             "anomaly_score": score,
             "mask_value": latest_mask_val,
+            "mask_probs": mask_probs.squeeze(0).squeeze(0).cpu().numpy(),
             "mask_denorm": mask_in_signal_units,
             "mean": mean,
             "std": std,
