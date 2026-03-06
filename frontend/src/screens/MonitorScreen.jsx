@@ -33,6 +33,15 @@ export function MonitorScreen({ t }) {
   const abpChartRef = useRef(null)
   const icpChartRef = useRef(null)
   const wsRef = useRef(null)
+  const streamMetaRef = useRef(null)
+  const playbackRef = useRef({
+    running: false,
+    raf: 0,
+    lastT: 0,
+    samplePeriodMs: 10, // default 100Hz
+    q: [],
+    head: 0,
+  })
   const hasDataRef = useRef({ abp: false, icp: false })
   const buffersRef = useRef({
     abp: [],
@@ -61,6 +70,11 @@ export function MonitorScreen({ t }) {
     setSelectedBedId(nextBedId)
     setActiveBedId(nextBedId)
     setConnection({ status: 'connecting', error: '' })
+    streamMetaRef.current = null
+    playbackRef.current.lastT = 0
+    playbackRef.current.samplePeriodMs = 10
+    playbackRef.current.q = []
+    playbackRef.current.head = 0
     hasDataRef.current.abp = false
     hasDataRef.current.icp = false
     setAbpHasData(false)
@@ -102,28 +116,38 @@ export function MonitorScreen({ t }) {
       // ignore
     }
 
-    const wsBase = getReceiverWsBase()
-    const ws = new WebSocket(`${wsBase}/ws/bed-analysis/${encodeURIComponent(activeBedId)}`)
-    wsRef.current = ws
+    // Stop any previous playback loop.
+    playbackRef.current.running = false
+    if (playbackRef.current.raf) {
+      window.cancelAnimationFrame(playbackRef.current.raf)
+      playbackRef.current.raf = 0
+    }
+    playbackRef.current.lastT = 0
+    playbackRef.current.samplePeriodMs = 10
+    playbackRef.current.q = []
+    playbackRef.current.head = 0
 
-    ws.onopen = () => setConnection({ status: 'connected', error: '' })
-    ws.onerror = () => setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
-    ws.onclose = () => {
-      setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
+    const pushSample = (s) => {
+      const p = playbackRef.current
+      p.q.push(s)
+      // Trim queue occasionally to keep memory bounded.
+      if (p.head > 2048) {
+        p.q = p.q.slice(p.head)
+        p.head = 0
+      }
+      // Backpressure safety: if we fall behind too far, drop oldest.
+      const maxBuffered = 5000
+      const buffered = p.q.length - p.head
+      if (buffered > maxBuffered) {
+        p.head = p.q.length - Math.floor(maxBuffered * 0.6)
+      }
     }
 
-    ws.onmessage = (event) => {
-      let msg
-      try {
-        msg = JSON.parse(event.data)
-      } catch {
-        return
-      }
-
-      const abpRaw = Number(msg.abp)
-      const abpProcessed = msg.abp_completed == null ? null : Number(msg.abp_completed)
-      const icpRaw = Number(msg.icp)
-      const icpProcessed = msg.icp_completed == null ? null : Number(msg.icp_completed)
+    const consumeSample = (s) => {
+      const abpRaw = s?.abpRaw
+      const abpProcessed = s?.abpProcessed
+      const icpRaw = s?.icpRaw
+      const icpProcessed = s?.icpProcessed
 
       if (Number.isFinite(abpRaw)) {
         if (!hasDataRef.current.abp) {
@@ -131,16 +155,16 @@ export function MonitorScreen({ t }) {
           setAbpHasData(true)
         }
         abpChartRef.current?.appendSample?.({ raw: abpRaw, processed: abpProcessed })
-        const buf = buffersRef.current.abp
-        buf.push(abpRaw)
-        if (buf.length > buffersRef.current.max) buf.splice(0, buf.length - buffersRef.current.max)
+        const bufAbp = buffersRef.current.abp
+        bufAbp.push(abpRaw)
+        if (bufAbp.length > buffersRef.current.max) bufAbp.splice(0, bufAbp.length - buffersRef.current.max)
         const now = performance.now()
         if (now - statsThrottleRef.current.lastAbpAt > 220) {
           statsThrottleRef.current.lastAbpAt = now
           let sys = -Infinity
           let dia = Infinity
-          for (let i = 0; i < buf.length; i++) {
-            const v = buf[i]
+          for (let j = 0; j < bufAbp.length; j++) {
+            const v = bufAbp[j]
             if (v > sys) sys = v
             if (v < dia) dia = v
           }
@@ -157,9 +181,9 @@ export function MonitorScreen({ t }) {
           setIcpHasData(true)
         }
         icpChartRef.current?.appendSample?.({ raw: icpRaw, processed: icpProcessed })
-        const buf = buffersRef.current.icp
-        buf.push(icpRaw)
-        if (buf.length > buffersRef.current.max) buf.splice(0, buf.length - buffersRef.current.max)
+        const bufIcp = buffersRef.current.icp
+        bufIcp.push(icpRaw)
+        if (bufIcp.length > buffersRef.current.max) bufIcp.splice(0, bufIcp.length - buffersRef.current.max)
         const now = performance.now()
         if (now - statsThrottleRef.current.lastIcpAt > 220) {
           statsThrottleRef.current.lastIcpAt = now
@@ -168,7 +192,111 @@ export function MonitorScreen({ t }) {
       }
     }
 
+    const startPlayback = () => {
+      const p = playbackRef.current
+      if (p.running) return
+      p.running = true
+
+      const tick = (tNow) => {
+        const st = playbackRef.current
+        if (!st.running) return
+
+        if (!st.lastT) st.lastT = tNow
+        const elapsed = tNow - st.lastT
+        const per = st.samplePeriodMs || 10
+        let n = Math.floor(elapsed / per)
+        if (n <= 0) {
+          st.raf = window.requestAnimationFrame(tick)
+          return
+        }
+
+        // Prevent a long-tab-pause from causing a huge burst.
+        n = Math.min(n, 25)
+        st.lastT += n * per
+
+        for (let i = 0; i < n; i++) {
+          if (st.head >= st.q.length) break
+          consumeSample(st.q[st.head++])
+        }
+
+        st.raf = window.requestAnimationFrame(tick)
+      }
+
+      p.raf = window.requestAnimationFrame(tick)
+    }
+
+    const wsBase = getReceiverWsBase()
+    const ws = new WebSocket(`${wsBase}/ws/bed/${encodeURIComponent(activeBedId)}?chunk_size=10`)
+    ws.binaryType = 'arraybuffer'
+    wsRef.current = ws
+
+    ws.onopen = () => setConnection({ status: 'connected', error: '' })
+    ws.onerror = () => setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
+    ws.onclose = () => {
+      setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
+    }
+
+    const handleBinaryFrame = (buf) => {
+      if (!(buf instanceof ArrayBuffer)) return
+      if (buf.byteLength === 0) return
+      // 4 channels per sample, each float32 => 16 bytes/sample.
+      if (buf.byteLength % 16 !== 0) return
+
+      const dv = new DataView(buf)
+      const samples = buf.byteLength / 16
+      for (let i = 0; i < samples; i++) {
+        const base = i * 16
+        pushSample({
+          abpRaw: dv.getFloat32(base + 0, true), // raw_art
+          icpRaw: dv.getFloat32(base + 4, true), // raw_icp
+          abpProcessed: dv.getFloat32(base + 8, true), // completed_art
+          icpProcessed: dv.getFloat32(base + 12, true), // completed_icp
+        })
+      }
+    }
+
+    ws.onmessage = (event) => {
+      const data = event?.data
+
+      if (typeof data === 'string') {
+        try {
+          const meta = JSON.parse(data)
+          streamMetaRef.current = meta
+          const sr = Number(meta?.sample_rate_hz)
+          if (Number.isFinite(sr) && sr > 0) {
+            playbackRef.current.samplePeriodMs = 1000 / sr
+          }
+          startPlayback()
+        } catch {
+          // ignore non-JSON text frames
+        }
+        return
+      }
+
+      if (data instanceof ArrayBuffer) {
+        handleBinaryFrame(data)
+        startPlayback()
+        return
+      }
+
+      // Some browsers may deliver binary frames as Blob.
+      if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        data
+          .arrayBuffer()
+          .then(handleBinaryFrame)
+          .then(startPlayback)
+          .catch(() => {
+            // ignore
+          })
+      }
+    }
+
     return () => {
+      playbackRef.current.running = false
+      if (playbackRef.current.raf) {
+        window.cancelAnimationFrame(playbackRef.current.raf)
+        playbackRef.current.raf = 0
+      }
       try {
         ws.close()
       } catch {
