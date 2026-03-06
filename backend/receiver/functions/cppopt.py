@@ -1,100 +1,80 @@
 import numpy as np
+import matplotlib.pyplot as plt
 
-def calculate_cppopt(cpp_data: list[float], prx_data: list[float], bin_size: float = 5.0) -> float:
+def calculate_cppopt_with_curve(cpp_data: list[float], prx_data: list[float], bin_size: float = 5.0):
     """
-    Vypočítá optimální cerebrální perfuzní tlak (CPPopt) z historických dat.
-    Rozdělí CPP do přihrádek (např. po 5 mmHg), spočítá průměrné PRx pro každou
-    přihrádku a najde přihrádku s nejnižším PRx.
-    
-    Args:
-        cpp_data: Seznam hodnot CPP (časově zarovnaný s PRx).
-        prx_data: Seznam hodnot PRx.
-        bin_size: Šířka přihrádky v mmHg (standardně 5 mmHg).
-        
-    Returns:
-        Hodnota CPPopt (střed vítězné přihrádky).
+    Vypočítá CPPopt a vrátí i data pro vykreslení U-křivky.
     """
-
-    if len(cpp_data) > len(prx_data):
-        diff = len(cpp_data) - len(prx_data)
-        cpp_data = cpp_data[diff:]
-    
-    if len(cpp_data) != len(prx_data):
-        raise ValueError("CPP a PRx data musí mít stejný počet hodnot!")
-
     cpp_np = np.array(cpp_data)
     prx_np = np.array(prx_data)
 
-    # 1. Očištění dat: Vaše první funkce na PRx může vyhodit 'NaN' (Not a Number), 
-    # když nemá dost dat na začátku okna. Musíme je odfiltrovat.
+    # Očištění od NaN
     valid_mask = ~np.isnan(cpp_np) & ~np.isnan(prx_np)
     cpp_valid = cpp_np[valid_mask]
     prx_valid = prx_np[valid_mask]
 
     if len(cpp_valid) == 0:
-        return np.nan # Pokud nemáme žádná platná data, vracíme NaN
+        return np.nan, [], []
 
-    # 2. Vytvoření hranic přihrádek (např. od 50 do 100 po 5 mmHg)
+    # Definice přihrádek (bins)
     min_val = np.floor(np.min(cpp_valid) / bin_size) * bin_size
     max_val = np.ceil(np.max(cpp_valid) / bin_size) * bin_size
     bins = np.arange(min_val, max_val + bin_size, bin_size)
     
-    # 3. Rozřazení hodnot CPP do správných přihrádek (indexování)
     bin_indices = np.digitize(cpp_valid, bins)
     
-    # 4. Výpočet průměrného PRx v každé přihrádce
-    mean_prx_per_bin = {}
+    curve_x = [] # Středy přihrádek
+    curve_y = [] # Průměrná PRx
     
     for i in range(1, len(bins)):
-        # Získáme všechna PRx, která patří do aktuální přihrádky i
         prx_in_bin = prx_valid[bin_indices == i]
-        
-        if len(prx_in_bin) > 0: # Ignorujeme prázdné přihrádky
-            mean_prx_per_bin[i] = np.mean(prx_in_bin)
+        if len(prx_in_bin) > 0:
+            bin_center = bins[i-1] + (bin_size / 2.0)
+            curve_x.append(float(bin_center))
+            curve_y.append(float(np.mean(prx_in_bin)))
 
-    if not mean_prx_per_bin:
-        return np.nan
+    if not curve_y:
+        return np.nan, [], []
 
-    # 5. Hledání "Důlku" - přihrádky s absolutně nejmenším PRx
-    best_bin_index = min(mean_prx_per_bin, key=mean_prx_per_bin.get)
+    # Najdeme minimum (CPPopt)
+    min_idx = np.argmin(curve_y)
+    cppopt_value = curve_x[min_idx]
     
-    # 6. CPPopt je střed této vítězné přihrádky 
-    # (Např. pokud vyhrála přihrádka 70-75, výsledek je 72.5)
-    cppopt_value = bins[best_bin_index - 1] + (bin_size / 2.0)
-    
-    return float(cppopt_value)
+    return float(cppopt_value), curve_x, curve_y
 
+# --- TEST A VYKRESLENÍ ---
 if __name__ == "__main__":
-    # --- TESTOVÁNÍ FUNKCE CPPOPT ---
+    # 1. Nasimulujeme data (4 hodiny historie = 1440 desetivteřinových vzorků)
+    pocet_bodu = 1440 
     
-    # Vytvoříme umělou historii pacienta (např. 1000 hodnot za několik hodin)
-    počet_vzorků = 1000
+    # CPP, které se náhodně pohybuje mezi 40 a 110 mmHg
+    test_cpp = np.random.uniform(40, 110, pocet_bodu)
     
-    # Nasimulujeme CPP pacienta, které lítalo nahoru a dolů (od 50 do 100)
-    test_cpp = np.random.uniform(50, 100, počet_vzorků)
+    # Vytvoříme umělou U-křivku s minimem v 75 mmHg
+    ideal = 75.0
+    test_prx = 0.0005 * (test_cpp - ideal)**2 - 0.1 + np.random.normal(0, 0.1, pocet_bodu)
+
+    # 2. Výpočet
+    opt, x_points, y_points = calculate_cppopt_with_curve(test_cpp, test_prx)
+
+    # 3. Vykreslení pomocí Matplotlib
+    plt.figure(figsize=(10, 6))
     
-    # Vytvoříme umělou U-křivku pro PRx. 
-    # Nastavíme "tajnou" ideální hodnotu pacienta na 72.5 mmHg.
-    idealni_cpp = 72.5
+    # Vykreslíme surové body (rozptyl) - to jsou ty tisíce teček v pozadí
+    plt.scatter(test_cpp, test_prx, alpha=0.1, color='gray', label='Surová data (PRx vs CPP)')
     
-    # Rovnice pro U-křivku (parabola): Čím dál je CPP od 72.5, tím vyšší a horší je PRx
-    test_prx = 0.002 * (test_cpp - idealni_cpp)**2 - 0.2 
+    # Vykreslíme tu "U-křivku" (zprůměrované přihrádky)
+    plt.plot(x_points, y_points, 'ro-', linewidth=2, label='Vypočítaná U-křivka')
     
-    # Přidáme šum, aby to nebylo matematicky úplně dokonalé
-    test_prx += np.random.normal(0, 0.1, počet_vzorků)
+    # Zvýrazníme CPPopt (to nejnižší místo)
+    plt.axvline(x=opt, color='green', linestyle='--', label=f'CPPopt = {opt:.1f} mmHg')
+    plt.plot(opt, min(y_points), 'g*', markersize=15)
+
+    plt.title('Identifikace optimálního CPP (CPPopt)')
+    plt.xlabel('CPP (mmHg)')
+    plt.ylabel('PRx (Korelace)')
+    plt.legend()
+    plt.grid(True, alpha=0.3)
     
-    # Převedeme numpy pole zpět na běžné Python seznamy pro naši funkci
-    cpp_list = test_cpp.tolist()
-    prx_list = test_prx.tolist()
-    
-    # ZAVOLÁME NAŠI FUNKCI
-    vypocitane_cppopt = calculate_cppopt(cpp_list, prx_list, bin_size=5.0)
-    
-    # Výsledek
-    print(f"Byl nasimulován pacient s ideálním tlakem (U-křivkou) s minimem na: {idealni_cpp} mmHg")
-    print(f"Naše funkce vzala data, roztřídila je a vypočítala CPPopt: {vypocitane_cppopt:.1f} mmHg")
-    
-    if abs(vypocitane_cppopt - idealni_cpp) <= 2.5:
-        print("-> ÚSPĚCH! Funkce úspěšně našla správnou přihrádku.")
-    else:
-        print("-> NĚCO JE ŠPATNĚ.")
+    print(f"Výpočet hotov. Nalezené CPPopt: {opt:.1f} mmHg")
+    plt.show()
