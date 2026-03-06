@@ -3,18 +3,43 @@ import { WifiStatusIcon } from '../icons/WifiStatusIcon'
 import { listBeds, getReceiverWsBase } from '../api/receiver'
 import { UPlotSignalChart } from '../components/UPlotSignalChart'
 
+function LoadingOverlay({ title, quotes, isActive }) {
+  const [idx, setIdx] = useState(0)
+
+  useEffect(() => {
+    if (!isActive) return
+    const t = window.setInterval(() => {
+      setIdx((i) => (i + 1) % quotes.length)
+    }, 2300)
+    return () => window.clearInterval(t)
+  }, [isActive, quotes.length])
+
+  if (!isActive) return null
+
+  return (
+    <div className="chart-loading" aria-label={title}>
+      <div className="chart-loading-inner">
+        <div className="chart-loading-spinner" aria-hidden="true" />
+        <div className="chart-loading-title">{title}</div>
+        <div className="chart-loading-quote" key={idx}>
+          {quotes[idx]}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function MonitorScreen({ t }) {
   const abpChartRef = useRef(null)
   const icpChartRef = useRef(null)
   const wsRef = useRef(null)
-  const sampleXRef = useRef(0)
+  const hasDataRef = useRef({ abp: false, icp: false })
   const buffersRef = useRef({
     abp: [],
     icp: [],
     max: 500,
   })
   const statsThrottleRef = useRef({ lastAbpAt: 0, lastIcpAt: 0 })
-  const hoverRef = useRef({ abpX: null, icpX: null })
 
   const [abp, setAbp] = useState({ sys: 0, dia: 0, map: 0 })
   const [icp, setIcp] = useState({ icp: 0 })
@@ -22,22 +47,24 @@ export function MonitorScreen({ t }) {
   const [selectedBedId, setSelectedBedId] = useState('')
   const [activeBedId, setActiveBedId] = useState('')
   const [connection, setConnection] = useState({ status: 'disconnected', error: '' })
-  const [hasData, setHasData] = useState(false)
-  const [sharedHoverX, setSharedHoverX] = useState(null)
-  const [quoteIndex, setQuoteIndex] = useState(0)
+  const [abpHasData, setAbpHasData] = useState(false)
+  const [icpHasData, setIcpHasData] = useState(false)
 
-  const wifiStatus = connection.status === 'connected' && hasData ? 'connected' : 'connecting'
+  const wifiStatus = connection.status === 'connected' ? 'connected' : 'connecting'
 
   const bedOptions = useMemo(() => beds.map((b) => ({ id: String(b), label: String(b) })), [beds])
+  const loadingQuotes = useMemo(
+    () => [t('loadingQuote1'), t('loadingQuote2'), t('loadingQuote3'), t('loadingQuote4'), t('loadingQuote5')],
+    [t]
+  )
   const connectToBed = (nextBedId) => {
     setSelectedBedId(nextBedId)
     setActiveBedId(nextBedId)
     setConnection({ status: 'connecting', error: '' })
-    setHasData(false)
-    setSharedHoverX(null)
-    hoverRef.current.abpX = null
-    hoverRef.current.icpX = null
-    sampleXRef.current = 0
+    hasDataRef.current.abp = false
+    hasDataRef.current.icp = false
+    setAbpHasData(false)
+    setIcpHasData(false)
     buffersRef.current.abp = []
     buffersRef.current.icp = []
     statsThrottleRef.current.lastAbpAt = 0
@@ -47,26 +74,6 @@ export function MonitorScreen({ t }) {
     abpChartRef.current?.reset?.()
     icpChartRef.current?.reset?.()
   }
-
-  const loadingQuotes = useMemo(
-    () => [
-      'Establishing secure connection…',
-      'Connecting to bedside monitor…',
-      'Synchronizing sampling clock…',
-      'Loading model weights…',
-      'Warming up inference pipeline…',
-      'Preparing real‑time rendering…',
-    ],
-    []
-  )
-
-  const isLoading = connection.status !== 'error' && !hasData
-
-  useEffect(() => {
-    if (!isLoading) return
-    const id = window.setInterval(() => setQuoteIndex((i) => (i + 1) % loadingQuotes.length), 1700)
-    return () => window.clearInterval(id)
-  }, [isLoading, loadingQuotes.length])
 
   useEffect(() => {
     const ac = new AbortController()
@@ -113,28 +120,17 @@ export function MonitorScreen({ t }) {
         return
       }
 
-      const x = sampleXRef.current++
       const abpRaw = Number(msg.abp)
       const abpProcessed = msg.abp_completed == null ? null : Number(msg.abp_completed)
       const icpRaw = Number(msg.icp)
       const icpProcessed = msg.icp_completed == null ? null : Number(msg.icp_completed)
 
-      abpChartRef.current?.appendSample?.({
-        x,
-        raw: Number.isFinite(abpRaw) ? abpRaw : null,
-        processed: Number.isFinite(abpProcessed) ? abpProcessed : null,
-      })
-      icpChartRef.current?.appendSample?.({
-        x,
-        raw: Number.isFinite(icpRaw) ? icpRaw : null,
-        processed: Number.isFinite(icpProcessed) ? icpProcessed : null,
-      })
-
-      if (!hasData && (Number.isFinite(abpRaw) || Number.isFinite(icpRaw))) {
-        setHasData(true)
-      }
-
       if (Number.isFinite(abpRaw)) {
+        if (!hasDataRef.current.abp) {
+          hasDataRef.current.abp = true
+          setAbpHasData(true)
+        }
+        abpChartRef.current?.appendSample?.({ raw: abpRaw, processed: abpProcessed })
         const buf = buffersRef.current.abp
         buf.push(abpRaw)
         if (buf.length > buffersRef.current.max) buf.splice(0, buf.length - buffersRef.current.max)
@@ -156,6 +152,11 @@ export function MonitorScreen({ t }) {
       }
 
       if (Number.isFinite(icpRaw)) {
+        if (!hasDataRef.current.icp) {
+          hasDataRef.current.icp = true
+          setIcpHasData(true)
+        }
+        icpChartRef.current?.appendSample?.({ raw: icpRaw, processed: icpProcessed })
         const buf = buffersRef.current.icp
         buf.push(icpRaw)
         if (buf.length > buffersRef.current.max) buf.splice(0, buf.length - buffersRef.current.max)
@@ -175,13 +176,6 @@ export function MonitorScreen({ t }) {
       }
     }
   }, [activeBedId])
-
-  const setHoverFrom = (source, x) => {
-    if (source === 'abp') hoverRef.current.abpX = x
-    if (source === 'icp') hoverRef.current.icpX = x
-    const next = hoverRef.current.abpX ?? hoverRef.current.icpX ?? null
-    setSharedHoverX(next)
-  }
 
   return (
     <div className="screen">
@@ -227,11 +221,12 @@ export function MonitorScreen({ t }) {
                 colorProcessed="#9A3412"
                 labelRaw="Raw"
                 labelProcessed="Model"
-                hoverX={sharedHoverX}
-                onHoverX={(x) => setHoverFrom('abp', x)}
-                loading={isLoading}
-                loadingTitle={`ABP • ${activeBedId || ''}`}
-                loadingQuote={loadingQuotes[quoteIndex % loadingQuotes.length]}
+              />
+              <LoadingOverlay
+                key={`abp-${activeBedId}`}
+                title={t('loadingTitle')}
+                quotes={loadingQuotes}
+                isActive={!abpHasData}
               />
             </div>
           </section>
@@ -275,11 +270,12 @@ export function MonitorScreen({ t }) {
                 colorProcessed="#0B5FFF"
                 labelRaw="Raw"
                 labelProcessed="Model"
-                hoverX={sharedHoverX}
-                onHoverX={(x) => setHoverFrom('icp', x)}
-                loading={isLoading}
-                loadingTitle={`ICP • ${activeBedId || ''}`}
-                loadingQuote={loadingQuotes[quoteIndex % loadingQuotes.length]}
+              />
+              <LoadingOverlay
+                key={`icp-${activeBedId}`}
+                title={t('loadingTitle')}
+                quotes={loadingQuotes}
+                isActive={!icpHasData}
               />
             </div>
           </section>

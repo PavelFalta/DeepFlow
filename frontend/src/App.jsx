@@ -116,6 +116,12 @@ const STRINGS = {
     presentationSlide4Bullet2: 'Export to a standalone deck later if desired.',
     presentationSlideComicsTitle: 'DeepFlow in practice',
     presentationSlideComicsLead: 'A short story: signals → anomalies → real-time correction.',
+    loadingTitle: 'Preparing live monitor',
+    loadingQuote1: 'Establishing secure connection…',
+    loadingQuote2: 'Connecting to bedside monitor…',
+    loadingQuote3: 'Warming up stream buffers…',
+    loadingQuote4: 'Loading model weights…',
+    loadingQuote5: 'Synchronizing processed trace…',
   },
   cs: {
     brandSubtitle: 'Pracovní postupy pro lékařská data: analýza a monitoring.',
@@ -163,6 +169,12 @@ const STRINGS = {
     presentationSlide4Bullet2: 'Později export do samostatného decku.',
     presentationSlideComicsTitle: 'DeepFlow v praxi',
     presentationSlideComicsLead: 'Krátký příběh: signály → anomálie → oprava v reálném čase.',
+    loadingTitle: 'Příprava živého monitoru',
+    loadingQuote1: 'Navazuji bezpečné spojení…',
+    loadingQuote2: 'Připojuji se k monitoru u lůžka…',
+    loadingQuote3: 'Zahřívám stream buffery…',
+    loadingQuote4: 'Načítám váhy modelu…',
+    loadingQuote5: 'Synchronizuji zpracovanou křivku…',
   },
 }
 

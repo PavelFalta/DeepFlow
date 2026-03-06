@@ -60,9 +60,6 @@ async def get_simon_data_stream(
             logger.info(f"Priming complete for {bed_id}. Starting immediate broadcast.")
             
             # 2. RUNNING PHASE: 100Hz smooth delivery
-            last_analysis_results: dict = {}
-            step = 0
-            analysis_every_n = 1 if method == DEFAULT_METHOD else 10
             async for message in simon_ws:
                 data_point = json.loads(message)
                 icp_val = float(data_point.get("icp", 0.0))
@@ -70,21 +67,16 @@ async def get_simon_data_stream(
                 
                 # 2. DATA NORMALIZATION & MODEL ROUTING
                 signals_map = {"icp": [icp_val], "abp": [abp_val]}
-                step += 1
-                if step % analysis_every_n == 0:
-                    analysis_results = await asyncio.to_thread(
-                        manager.process_chunk,
-                        signals_map,
-                        method,
-                    )
-                    last_analysis_results = analysis_results
-                else:
-                    analysis_results = last_analysis_results
+                analysis_results = await asyncio.to_thread(
+                    manager.process_chunk,
+                    signals_map,
+                    method,
+                )
                 
-                # Extract completed values if they exist in the analysis results
-                # Usually named 'impute_ae_icp' and 'impute_ae_art'
-                icp_completed = icp_val
-                abp_completed = abp_val
+                # Completed values are only present once an imputer succeeds.
+                # Until then we send null so the frontend can show "no model output yet".
+                icp_completed = None
+                abp_completed = None
                 
                 for key, res in analysis_results.items():
                     if key.startswith("impute_") and res.get("status") == "success":
@@ -106,9 +98,8 @@ async def get_simon_data_stream(
                     )
                 
                 await websocket.send_json(payload)
-                if smooth:
-                    # Yield to keep pings/pongs responsive under load.
-                    await asyncio.sleep(0)
+                # Yield to keep pings/pongs responsive under load.
+                await asyncio.sleep(0)
 
     except (websockets.exceptions.ConnectionClosed, WebSocketDisconnect):
         logger.info(f"Stream finished for bed {bed_id}")
@@ -162,8 +153,10 @@ async def bed_analysis_endpoint(
     
     requested_method = method
     if requested_method is None:
-        method = DEFAULT_METHOD
-        load_heavy_models = False
+        # Default behavior: run the full pipeline (maskers + imputers) so "completed"
+        # is available without clients needing to pass query params.
+        method = None
+        load_heavy_models = True
     elif requested_method == "all":
         method = None  # run all analyzers (legacy behavior)
         load_heavy_models = True
@@ -195,8 +188,8 @@ async def bed_analysis_only_endpoint(
     
     requested_method = method
     if requested_method is None:
-        method = DEFAULT_METHOD
-        load_heavy_models = False
+        method = None
+        load_heavy_models = True
     elif requested_method == "all":
         method = None  # run all analyzers (legacy behavior)
         load_heavy_models = True
