@@ -171,8 +171,11 @@ export function MonitorScreen({ t }) {
                 ref={abpChartRef}
                 yMin={0}
                 yMax={250}
+                yPad={10}
                 colorRaw="#D97706"
                 colorProcessed="#9A3412"
+                labelRaw="Raw"
+                labelProcessed="Model"
               />
             </div>
           </section>
@@ -211,8 +214,11 @@ export function MonitorScreen({ t }) {
                 ref={icpChartRef}
                 yMin={0}
                 yMax={50}
+                yPad={2}
                 colorRaw="#0EA5A5"
                 colorProcessed="#0B5FFF"
+                labelRaw="Raw"
+                labelProcessed="Model"
               />
             </div>
           </section>
