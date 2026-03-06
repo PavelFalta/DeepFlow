@@ -18,10 +18,21 @@ async def lifespan(app: FastAPI):
     logger.info("DeepFlow Receiver Backend is shutting down...")
     # Add any shutdown logic here
 
+from fastapi.middleware.cors import CORSMiddleware
+
 app = FastAPI(
-    title="Basic Backend",
-    description="Basic FastAPI backend with health checks",
+    title="Receiver Backend",
+    description="Receiver FastAPI backend with health checks",
     lifespan=lifespan
+)
+
+# Enable CORS for all origins, methods, and headers
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 app.include_router(health_router)
