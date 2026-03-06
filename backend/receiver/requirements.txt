@@ -8,5 +8,6 @@ torch
 h5py
 pytest
 pytest-asyncio
+python-multipart
 
 

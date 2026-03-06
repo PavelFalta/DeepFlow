@@ -9,7 +9,7 @@ services:
       - ./simon/data:/app/data
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
-      interval: 30s
+      interval: 5s
       timeout: 10s
       retries: 3
     restart: unless-stopped
