@@ -176,15 +176,12 @@ const STRINGS = {
     presentationSlide4Bullet2: 'Později export do samostatného decku.',
     presentationSlideComicsTitle: 'DeepFlow v praxi',
     presentationSlideComicsLead: 'Krátký příběh: signály → anomálie → oprava v reálném čase.',
-<<<<<<< HEAD
     loadingTitle: 'Příprava živého monitoru',
     loadingQuote1: 'Navazuji bezpečné spojení…',
     loadingQuote2: 'Připojuji se k monitoru u lůžka…',
     loadingQuote3: 'Zahřívám stream buffery…',
     loadingQuote4: 'Načítám váhy modelu…',
     loadingQuote5: 'Synchronizuji zpracovanou křivku…',
-=======
-    // PresentationModal specific
     presentationParagraph1: 'V klinické praxi se lékaři spoléhají na parametry vypočítané ze signálů ICP a ABP při formulaci léčebné strategie.',
     presentationParagraph2: 'Anomálie v těchto signálech mohou ohrozit správnost vypočítaných parametrů.',
     presentationParagraph3: 'DeepFlow umožňuje automatickou detekci a odstranění anomálií v signálech ICP a ABP v reálném čase pomocí hlubokého učení.',
@@ -192,7 +189,6 @@ const STRINGS = {
     comic2Alt: 'Komiks 2',
     comic3Alt: 'Komiks 3',
     closeButtonAria: 'Zavřít modální okno',
->>>>>>> 54292b6 (redo the presentation screen)
   },
 }
 
