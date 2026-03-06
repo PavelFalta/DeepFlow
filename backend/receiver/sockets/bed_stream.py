@@ -52,18 +52,28 @@ async def get_simon_data_stream(
                 abp_val = float(data_point.get("art", 0.0))
                 
                 # 2. DATA NORMALIZATION & MODEL ROUTING
-                # The manager now uses its analyzers' signal_type to pick from this map
                 signals_map = {"icp": [icp_val], "abp": [abp_val]}
                 analysis_results = manager.process_chunk(signals_map, method=method)
                 
-                # Reverse normalization logic (for display/visual check)
-                # We'll use the 'masker_model' or any registered model's stats if needed
-                # For now, let's keep sending raw vals while the analysis object carries the scores
+                # Extract completed values if they exist in the analysis results
+                # Usually named 'impute_ae_icp' and 'impute_ae_art'
+                icp_completed = icp_val
+                abp_completed = abp_val
+                
+                for key, res in analysis_results.items():
+                    if key.startswith("impute_") and res.get("status") == "success":
+                        val = res.get("completed_value")
+                        if "icp" in key:
+                            icp_completed = val
+                        elif "art" in key or "abp" in key:
+                            abp_completed = val
                 
                 payload = {
                     "bed_id": bed_id,
                     "icp": icp_val,
+                    "icp_completed": icp_completed,
                     "abp": abp_val,
+                    "abp_completed": abp_completed,
                     "analysis": analysis_results,
                     "frequency_hz": 100
                 }
