@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from core.logger import get_logger
 from endpoints.health import router as health_router
 from endpoints.beds import router as beds_router
+from endpoints.analysis import router as analysis_router
 from sockets.echo import router as websocket_router
 from sockets.bed_stream import router as bed_stream_router
 
@@ -37,6 +38,7 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(beds_router)
+app.include_router(analysis_router)
 app.include_router(websocket_router)
 app.include_router(bed_stream_router)
 
