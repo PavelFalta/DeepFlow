@@ -16,7 +16,7 @@ from torch.utils.data import DataLoader, Dataset
 from loaderv2 import FolderExtractor, Segment
 
 DATA_DIR = "/home/pavel/Downloads/data/"
-MODE = "art"
+MODE = "icp"
 SAMPLE_LEN = 1000
 BATCH_SIZE = 32
 EPOCHS = 100
@@ -29,7 +29,7 @@ POOL_BETA = 3.0
 SMOOTH_KERNEL = 11
 LOWPASS_WINDOW = 5
 PATIENCE = 10
-CHECKPOINT_PATH = "temporal_mil_model.pt"
+CHECKPOINT_PATH = "icp_temporal_mil_model.pt"
 
 @dataclass
 class Sample:
@@ -46,7 +46,7 @@ def build_samples(segments: Iterable[Segment]) -> List[Sample]:
             continue
         signal = np.asarray(segment.data, dtype=np.float32)
         signal = np.nan_to_num(signal, nan=0.0, posinf=0.0, neginf=0.0)
-        if float(signal.mean()) < 10.0:
+        if float(signal.mean()) > 50.0:
             filtered_out_mean += 1
             continue
         if signal.shape[0] != SAMPLE_LEN:
@@ -312,7 +312,7 @@ def main() -> None:
 
     train_model(model, train_loader, val_loader, device)
     save_trained_model(model, CHECKPOINT_PATH)
-    plot_localization(model, val_dataset, device, num_examples=500, output_dir="plots")
+    plot_localization(model, val_dataset, device, num_examples=500, output_dir="plots_icp")
 
 
 if __name__ == "__main__":
