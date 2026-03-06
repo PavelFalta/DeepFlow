@@ -149,15 +149,13 @@
   background: var(--surface);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
-  position: relative;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
 }
 
-.brand-mark::after {
-  content: '';
-  position: absolute;
-  inset: 9px;
-  border-radius: 6px;
-  border: 2px solid var(--accent);
+.brand-mark-icon {
+  display: block;
 }
 
 .brand-title {
@@ -177,6 +175,47 @@
 .landing {
   flex: 1;
   padding: 26px 20px 34px;
+}
+
+.app-content {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity var(--content-fade-duration, 140ms) ease,
+    transform var(--content-fade-duration, 140ms) ease;
+}
+
+.app-content--hidden {
+  opacity: 0;
+  transform: translateY(2px);
+  pointer-events: none;
+}
+
+.screen-h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 32px;
+  letter-spacing: -0.2px;
+  color: var(--text);
+}
+
+.screen-lead {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.screen-note {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 18px;
 }
 
 .landing-title {
@@ -603,6 +642,9 @@
     transition: none;
   }
   .tray {
+    transition: none;
+  }
+  .app-content {
     transition: none;
   }
 }
