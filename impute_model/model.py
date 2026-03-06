@@ -40,6 +40,11 @@ LAMBDA_OBS = 0.05  # weight for reconstruction on non-corrupted points
 CHECKPOINT_DIR = Path(__file__).resolve().parent
 PLOTS_DIR = CHECKPOINT_DIR / "plots"
 
+# Pre-generated mask bank (stabilizes training + enables "hard" masks)
+USE_MASK_BANK = True
+MASK_BANK_SIZE = 256
+MASK_BANK_CANDIDATES = 2048  # sampled then filtered down to bank size
+
 
 @dataclass(frozen=True)
 class Sample:
@@ -158,26 +163,97 @@ class CorruptedSegmentsDataset(Dataset):
         samples: Sequence[Sample],
         schedule: FlatlineSchedule,
         seed: int = 42,
+        *,
+        use_mask_bank: bool = USE_MASK_BANK,
+        mask_bank_size: int = MASK_BANK_SIZE,
+        mask_bank_candidates: int = MASK_BANK_CANDIDATES,
     ) -> None:
         self.samples = list(samples)
         self.schedule = schedule
         self.seed = int(seed)
+        self.use_mask_bank = bool(use_mask_bank)
+        self.mask_bank_size = int(mask_bank_size)
+        self.mask_bank_candidates = int(mask_bank_candidates)
+
+        self._epoch = 0
+        self._mask_bank: list[np.ndarray] | None = None
+        self._mask_assignment: np.ndarray | None = None  # [N] bank indices per sample for current epoch
 
     def __len__(self) -> int:
         return len(self.samples)
 
+    def set_epoch(self, epoch: int, *, device: torch.device | None = None) -> None:
+        """
+        Call this at the start of every epoch to:
+        - (optionally) generate a reusable bank of masks once
+        - deterministically assign a mask from the bank to each sample for this epoch
+        """
+        self._epoch = int(epoch)
+        if self.use_mask_bank and self._mask_bank is None:
+            self._mask_bank = self._build_mask_bank(device=device)
+        self._mask_assignment = self._build_epoch_assignment()
+
+    def _build_epoch_assignment(self) -> np.ndarray:
+        n = len(self.samples)
+        if n == 0:
+            return np.zeros(0, dtype=np.int64)
+        if not self.use_mask_bank or not self._mask_bank:
+            return np.full(n, -1, dtype=np.int64)
+        rng = np.random.default_rng(self.seed + 10_000 * self._epoch)
+        return rng.integers(0, len(self._mask_bank), size=n, dtype=np.int64)
+
+    def _build_mask_bank(self, *, device: torch.device | None) -> list[np.ndarray]:
+        """
+        Build a list of masks to reuse across epochs.
+
+        Note: We intentionally do NOT load or use any already-trained model here.
+        The mask bank is purely schedule-driven + filtered to avoid degenerate masks.
+        """
+        _ = device  # reserved for future use
+        length = SAMPLE_LEN
+        rng = np.random.default_rng(self.seed + 999)
+        candidates = max(self.mask_bank_size, self.mask_bank_candidates)
+        masks = [self.schedule.sample_mask(rng, length=length) for _ in range(candidates)]
+
+        # Basic validity filters
+        def mask_ok(m: np.ndarray) -> bool:
+            s = int(m.sum())
+            return 1 <= s <= (length - int(self.schedule.min_observed_points))
+
+        masks = [m for m in masks if mask_ok(m)]
+        if len(masks) <= self.mask_bank_size:
+            return masks[: self.mask_bank_size]
+
+        # Fallback: keep diverse masks by masked size (prefer larger gaps but not extreme).
+        sizes = np.array([m.sum() for m in masks], dtype=np.float32)
+        target = float(np.median(sizes))
+        order = np.argsort(np.abs(sizes - target))  # closer to median first
+        keep = [masks[int(i)] for i in order[: self.mask_bank_size]]
+        return keep
+
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        # Randomize corruption per access (while still being reproducible if torch is seeded).
-        # This gives the VAE more variety than a fixed corruption per segment.
-        nonce = int(torch.randint(0, 2**31 - 1, (1,)).item())
-        rng = np.random.default_rng(self.seed ^ (idx * 7919) ^ nonce)
         clean = self.samples[idx].signal.astype(np.float32, copy=False)
-        mask = self.schedule.sample_mask(rng, length=clean.shape[0])  # 1=corrupted
+
+        if self._mask_assignment is not None and self._mask_assignment.shape[0] == len(self.samples):
+            bank_idx = int(self._mask_assignment[idx])
+        else:
+            bank_idx = -1
+
+        if self.use_mask_bank and self._mask_bank and bank_idx >= 0:
+            mask = self._mask_bank[bank_idx]
+        else:
+            # Fallback: randomize corruption per access.
+            nonce = int(torch.randint(0, 2**31 - 1, (1,)).item())
+            rng = np.random.default_rng(self.seed ^ (idx * 7919) ^ (self._epoch * 104729) ^ nonce)
+            mask = self.schedule.sample_mask(rng, length=clean.shape[0])  # 1=corrupted
 
         corrupted = clean.copy()
         corrupted[mask.astype(bool)] = 0.0  # literal zeros as requested
 
-        x_in = torch.from_numpy(corrupted).unsqueeze(0)  # (1, L)
+        # Model input is 2-channel: [corrupted_signal, mask]
+        x0 = torch.from_numpy(corrupted).unsqueeze(0)  # (1, L)
+        x1 = torch.from_numpy(mask.astype(np.float32, copy=False)).unsqueeze(0)  # (1, L)
+        x_in = torch.cat([x0, x1], dim=0)  # (2, L)
         x_tgt = torch.from_numpy(clean).unsqueeze(0)  # (1, L)
         m = torch.from_numpy(mask)  # (L,)
         return x_in, x_tgt, m
@@ -188,37 +264,53 @@ class ConvAE1D(nn.Module):
     """
     Autoencoder structure mimicking the user's VQ-VAE backbone (without quantization).
 
-    Encoder: [B, 1, 1000] -> z_e: [B, 125, D]
+    Encoder: [B, 2, 1000] -> z_e: [B, 125, D]
     Decoder: z_e: [B, 125, D] -> [B, 1, 1000]
     """
 
     class Encoder1D(nn.Module):
-        def __init__(self, latent_dim: int):
+        def __init__(self, latent_dim: int, in_channels: int = 2):
             super().__init__()
 
             class ResBlock1D(nn.Module):
-                def __init__(self, channels: int):
+                def __init__(self, channels: int, dilation: int = 1):
                     super().__init__()
+                    d = int(dilation)
+                    pad = 2 * d
                     self.net = nn.Sequential(
-                        nn.Conv1d(channels, channels, kernel_size=5, padding=2, padding_mode="reflect"),
+                        nn.Conv1d(
+                            channels,
+                            channels,
+                            kernel_size=5,
+                            padding=pad,
+                            dilation=d,
+                            padding_mode="reflect",
+                        ),
                         nn.GroupNorm(8, channels),
                         nn.GELU(),
-                        nn.Conv1d(channels, channels, kernel_size=5, padding=2, padding_mode="reflect"),
+                        nn.Conv1d(
+                            channels,
+                            channels,
+                            kernel_size=5,
+                            padding=pad,
+                            dilation=d,
+                            padding_mode="reflect",
+                        ),
                         nn.GroupNorm(8, channels),
                     )
 
                 def forward(self, x: torch.Tensor) -> torch.Tensor:
                     return x + self.net(x)
 
-            self.stem1 = nn.Conv1d(1, 32, kernel_size=7, padding=3, padding_mode="reflect")
+            self.stem1 = nn.Conv1d(in_channels, 32, kernel_size=7, padding=3, padding_mode="reflect")
             self.stem2 = nn.Conv1d(32, 128, kernel_size=5, padding=2, padding_mode="reflect")
 
             # 1000 -> 250
             self.down1 = nn.Conv1d(128, 128, kernel_size=7, stride=4, padding=3, padding_mode="reflect")
-            self.block1 = ResBlock1D(128)
+            self.block1 = ResBlock1D(128, dilation=1)
             # 250 -> 125
             self.down2 = nn.Conv1d(128, latent_dim, kernel_size=3, stride=2, padding=1, padding_mode="reflect")
-            self.block2 = ResBlock1D(latent_dim)
+            self.block2 = ResBlock1D(latent_dim, dilation=2)
 
             self.pre_latent = nn.Conv1d(latent_dim, latent_dim, kernel_size=1)
 
@@ -237,17 +329,40 @@ class ConvAE1D(nn.Module):
             super().__init__()
 
             class ResBlock1D(nn.Module):
-                def __init__(self, channels: int, use_groupnorm: bool = True, padding_mode: str = "reflect"):
+                def __init__(
+                    self,
+                    channels: int,
+                    *,
+                    dilation: int = 1,
+                    use_groupnorm: bool = True,
+                    padding_mode: str = "reflect",
+                ):
                     super().__init__()
+                    d = int(dilation)
+                    pad = 2 * d
                     layers: list[nn.Module] = []
                     layers.append(
-                        nn.Conv1d(channels, channels, kernel_size=5, padding=2, padding_mode=padding_mode)
+                        nn.Conv1d(
+                            channels,
+                            channels,
+                            kernel_size=5,
+                            padding=pad,
+                            dilation=d,
+                            padding_mode=padding_mode,
+                        )
                     )
                     if use_groupnorm:
                         layers.append(nn.GroupNorm(8, channels))
                     layers.append(nn.GELU())
                     layers.append(
-                        nn.Conv1d(channels, channels, kernel_size=5, padding=2, padding_mode=padding_mode)
+                        nn.Conv1d(
+                            channels,
+                            channels,
+                            kernel_size=5,
+                            padding=pad,
+                            dilation=d,
+                            padding_mode=padding_mode,
+                        )
                     )
                     if use_groupnorm:
                         layers.append(nn.GroupNorm(8, channels))
@@ -263,12 +378,12 @@ class ConvAE1D(nn.Module):
             )
 
             self.up1 = nn.Upsample(scale_factor=2, mode="nearest")  # 125 -> 250
-            self.block1 = ResBlock1D(128, use_groupnorm=True)
+            self.block1 = ResBlock1D(128, dilation=2, use_groupnorm=True)
 
             self.up2 = nn.Upsample(scale_factor=4, mode="linear", align_corners=False)  # 250 -> 1000
-            self.block2 = ResBlock1D(128, use_groupnorm=False)
+            self.block2 = ResBlock1D(128, dilation=1, use_groupnorm=False)
 
-            self.final_refine = ResBlock1D(128, use_groupnorm=False, padding_mode="reflect")
+            self.final_refine = ResBlock1D(128, dilation=4, use_groupnorm=False, padding_mode="reflect")
             self.out_conv = nn.Conv1d(128, 1, kernel_size=5, padding=2, padding_mode="reflect")
             self.smooth = nn.Conv1d(1, 1, kernel_size=7, padding=3, padding_mode="reflect")
 
@@ -284,12 +399,12 @@ class ConvAE1D(nn.Module):
             x = x + self.smooth(x)
             return x
 
-    def __init__(self, latent_dim: int = LATENT_DIM, in_channels: int = 1) -> None:
+    def __init__(self, latent_dim: int = LATENT_DIM, in_channels: int = 2) -> None:
         super().__init__()
-        if in_channels != 1:
-            raise ValueError("ConvAE1D is designed for a single input channel.")
+        if in_channels != 2:
+            raise ValueError("ConvAE1D expects 2 input channels: [corrupted_signal, mask].")
         self.latent_dim = int(latent_dim)
-        self.encoder = ConvAE1D.Encoder1D(self.latent_dim)
+        self.encoder = ConvAE1D.Encoder1D(self.latent_dim, in_channels=in_channels)
         self.decoder = ConvAE1D.Decoder1D(self.latent_dim)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -332,7 +447,7 @@ def save_trained_model(model: nn.Module, path: str | Path, *, mode: str) -> None
         "format": "deepflow.impute_model.ae.checkpoint",
         "version": 1,
         "model_class": "ConvAE1D",
-        "model_kwargs": {"latent_dim": LATENT_DIM, "in_channels": 1},
+        "model_kwargs": {"latent_dim": LATENT_DIM, "in_channels": 2},
         "sample_len": SAMPLE_LEN,
         "signal_name": str(mode),
         "state_dict": model.state_dict(),
@@ -347,7 +462,7 @@ def load_trained_model(
 ) -> Tuple[ConvAE1D, dict]:
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = torch.load(str(path), map_location=device)
-    model_kwargs = ckpt.get("model_kwargs") or {"latent_dim": LATENT_DIM, "in_channels": 1}
+    model_kwargs = ckpt.get("model_kwargs") or {"latent_dim": LATENT_DIM, "in_channels": 2}
     model = ConvAE1D(**model_kwargs)
     model.load_state_dict(ckpt["state_dict"])
     model.to(device)
@@ -367,6 +482,8 @@ def train_model(
     plot_num_examples: int = PLOT_NUM_EXAMPLES,
     plot_dir: Path = PLOTS_DIR,
     plot_dataset: Dataset | None = None,
+    checkpoint_path: Path | None = None,
+    checkpoint_mode: str = MODE,
 ) -> None:
     optimizer = torch.optim.AdamW(model.parameters(), lr=LR)
     best_val = float("inf")
@@ -374,6 +491,12 @@ def train_model(
     epochs_no_improve = 0
 
     for epoch in range(EPOCHS):
+        # Make corruption stable within epoch but change between epochs.
+        if hasattr(train_loader.dataset, "set_epoch"):
+            train_loader.dataset.set_epoch(epoch, device=device)  # type: ignore[attr-defined]
+        if hasattr(val_loader.dataset, "set_epoch"):
+            val_loader.dataset.set_epoch(epoch, device=device)  # type: ignore[attr-defined]
+
         model.train()
         train_loss = 0.0
         for x_in, x_tgt, m in train_loader:
@@ -417,6 +540,8 @@ def train_model(
             best_val = val_loss
             best_state = copy.deepcopy(model.state_dict())
             epochs_no_improve = 0
+            if checkpoint_path is not None:
+                save_trained_model(model, checkpoint_path, mode=checkpoint_mode)
         else:
             epochs_no_improve += 1
             if epochs_no_improve >= patience:
@@ -458,11 +583,11 @@ def plot_reconstructions(
 
     for ax, idx in zip(axes, indices):
         x_in, x_tgt, m = dataset[idx]
-        x_in_t = x_in.unsqueeze(0).to(device)  # (1,1,L)
+        x_in_t = x_in.unsqueeze(0).to(device)  # (1,2,L)
         recon = model(x_in_t)
 
         clean = x_tgt.squeeze(0).cpu().numpy()
-        corrupted = x_in.squeeze(0).cpu().numpy()
+        corrupted = x_in[0].cpu().numpy()
         recon_np = recon.squeeze(0).squeeze(0).detach().cpu().numpy()
         mask = m.cpu().numpy().astype(bool)
 
@@ -515,7 +640,7 @@ def main() -> None:
     val_loader = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = ConvAE1D(latent_dim=LATENT_DIM, in_channels=1).to(device)
+    model = ConvAE1D(latent_dim=LATENT_DIM, in_channels=2).to(device)
     train_model(
         model,
         train_loader,
@@ -525,8 +650,10 @@ def main() -> None:
         plot_num_examples=PLOT_NUM_EXAMPLES,
         plot_dir=PLOTS_DIR,
         plot_dataset=val_ds,
+        checkpoint_path=ckpt_path,
+        checkpoint_mode=MODE,
     )
-    save_trained_model(model, ckpt_path, mode=MODE)
+    # Best checkpoint is already saved during training when val improves.
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from model import SAMPLE_LEN, load_trained_model
 def reconstruct_segment(
     checkpoint_path: str | Path,
     corrupted_signal: np.ndarray,
+    mask: np.ndarray | None = None,
     device: str | None = None,
 ) -> np.ndarray:
     """
@@ -28,7 +29,16 @@ def reconstruct_segment(
     if x.shape[0] != expected_len:
         raise ValueError(f"Expected signal length {expected_len}, got {x.shape[0]}")
 
-    xt = torch.from_numpy(x).unsqueeze(0).unsqueeze(0).to(next(model.parameters()).device)  # (1,1,L)
+    if mask is None:
+        mask = (x == 0.0).astype(np.float32)
+    else:
+        mask = np.asarray(mask, dtype=np.float32)
+        if mask.shape[0] != expected_len:
+            raise ValueError(f"Expected mask length {expected_len}, got {mask.shape[0]}")
+
+    x0 = torch.from_numpy(x).unsqueeze(0).unsqueeze(0)  # (1,1,L)
+    x1 = torch.from_numpy(mask).unsqueeze(0).unsqueeze(0)  # (1,1,L)
+    xt = torch.cat([x0, x1], dim=1).to(next(model.parameters()).device)  # (1,2,L)
 
     recon = model(xt)
     return recon.squeeze(0).squeeze(0).detach().cpu().numpy()
@@ -38,6 +48,7 @@ def reconstruct_segment(
 def reconstruct_batch(
     checkpoint_path: str | Path,
     corrupted_signals: np.ndarray,
+    masks: np.ndarray | None = None,
     device: str | None = None,
 ) -> np.ndarray:
     """
@@ -55,7 +66,16 @@ def reconstruct_batch(
     if x.shape[1] != expected_len:
         raise ValueError(f"Expected signal length {expected_len}, got {x.shape[1]}")
 
-    xt = torch.from_numpy(x).unsqueeze(1).to(next(model.parameters()).device)  # (B,1,L)
+    if masks is None:
+        masks = (x == 0.0).astype(np.float32)
+    else:
+        masks = np.asarray(masks, dtype=np.float32)
+        if masks.shape != x.shape:
+            raise ValueError(f"Expected masks shape {x.shape}, got {masks.shape}")
+
+    x0 = torch.from_numpy(x).unsqueeze(1)  # (B,1,L)
+    x1 = torch.from_numpy(masks).unsqueeze(1)  # (B,1,L)
+    xt = torch.cat([x0, x1], dim=1).to(next(model.parameters()).device)  # (B,2,L)
 
     recon = model(xt)
     return recon.squeeze(1).detach().cpu().numpy()
