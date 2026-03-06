@@ -11,6 +11,11 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
     colorProcessed = '#0B5FFF',
     labelRaw = 'Raw',
     labelProcessed = 'Processed',
+    hoverX,
+    onHoverX,
+    loading = false,
+    loadingTitle = 'Preparing stream',
+    loadingQuote = '',
   },
   ref
 ) {
@@ -18,6 +23,7 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
   const plotRef = useRef(null)
   const rafRef = useRef(0)
   const tooltipRef = useRef(null)
+  const lastHoverXRef = useRef(null)
 
   const dataRef = useRef({
     x: [],
@@ -55,13 +61,18 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
   }
 
   useImperativeHandle(ref, () => ({
-    appendSample: ({ raw, processed }) => {
+    appendSample: ({ x, raw, processed }) => {
       const d = dataRef.current
-      const x = d.xCounter++
-      d.x.push(x)
-      d.raw.push(raw)
+      const xx = typeof x === 'number' ? x : d.xCounter++
+      d.xCounter = Math.max(d.xCounter, xx + 1)
+      d.x.push(xx)
+      d.raw.push(raw == null || !Number.isFinite(raw) ? null : raw)
       d.processed.push(
-        typeof processed === 'number' && Number.isFinite(processed) ? processed : raw
+        typeof processed === 'number' && Number.isFinite(processed)
+          ? processed
+          : raw == null || !Number.isFinite(raw)
+            ? null
+            : raw
       )
       // Trim in batches to avoid O(n) shift on every sample.
       if (d.x.length > d.maxLen + d.trimBatch) {
@@ -156,8 +167,11 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
             const idx = u.cursor.idx
             if (idx == null || idx < 0) {
               tip.style.opacity = '0'
+              onHoverX?.(null)
               return
             }
+            const xVal = u.data[0]?.[idx]
+            if (xVal != null) onHoverX?.(xVal)
             const raw = u.data[1]?.[idx]
             const proc = u.data[2]?.[idx]
             if (raw == null && proc == null) {
@@ -194,10 +208,55 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
       plotRef.current?.destroy?.()
       plotRef.current = null
     }
-  }, [colorProcessed, colorRaw, labelProcessed, labelRaw, yMax, yMin, yPad])
+  }, [colorProcessed, colorRaw, labelProcessed, labelRaw, onHoverX, yMax, yMin, yPad])
+
+  useEffect(() => {
+    const p = plotRef.current
+    const tip = tooltipRef.current
+    if (!p || !tip) return
+    if (hoverX == null) {
+      tip.style.opacity = '0'
+      lastHoverXRef.current = null
+      return
+    }
+    if (hoverX === lastHoverXRef.current) return
+    lastHoverXRef.current = hoverX
+
+    const d = dataRef.current
+    const startX = d.x[0]
+    if (startX == null) {
+      tip.style.opacity = '0'
+      return
+    }
+    const idx = hoverX - startX
+    if (idx < 0 || idx >= d.x.length) {
+      tip.style.opacity = '0'
+      return
+    }
+    const raw = d.raw[idx]
+    const proc = d.processed[idx]
+    if (raw == null && proc == null) {
+      tip.style.opacity = '0'
+      return
+    }
+    tip.style.opacity = '1'
+    tip.querySelector('[data-k="raw"]').textContent = raw == null ? '—' : Number(raw).toFixed(1)
+    tip.querySelector('[data-k="proc"]').textContent = proc == null ? '—' : Number(proc).toFixed(1)
+  }, [hoverX])
 
   return (
     <div className="uplot-host" ref={rootRef}>
+      {loading ? (
+        <div className="uplot-loading" aria-hidden="true">
+          <div className="uplot-loading-spinner" />
+          <div className="uplot-loading-text">
+            <div className="uplot-loading-title">{loadingTitle}</div>
+            <div key={loadingQuote} className="uplot-loading-quote">
+              {loadingQuote}
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div className="uplot-tooltip" ref={tooltipRef} aria-hidden="true">
         <div className="uplot-tooltip-row">
           <span className="uplot-tooltip-k">{labelRaw}</span>

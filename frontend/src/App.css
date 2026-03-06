@@ -916,6 +916,78 @@
   opacity: 0;
   transition: opacity 120ms ease;
   pointer-events: none;
+  z-index: 5;
+}
+
+.uplot-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 18px;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  z-index: 4;
+}
+
+.uplot-loading-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-top-color: var(--accent);
+  animation: df-spin 900ms linear infinite;
+  flex: 0 0 auto;
+}
+
+@keyframes df-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.uplot-loading-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.uplot-loading-title {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uplot-loading-quote {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+  animation: df-fade-in 180ms ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes df-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(1px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .uplot-tooltip-row {
