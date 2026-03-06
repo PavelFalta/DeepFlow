@@ -17,6 +17,11 @@ class BaseAnalyzer(ABC):
         if len(self.buffer) > self.window_size:
             self.buffer = self.buffer[-self.window_size:]
             
+        # Calculate normalization stats for the current window
+        data = np.array(self.buffer)
+        self.mean = float(np.mean(data)) if len(data) > 0 else 0.0
+        self.std = float(np.std(data)) if len(data) > 0 else 1.0
+            
         return self.analyze()
         
     @abstractmethod

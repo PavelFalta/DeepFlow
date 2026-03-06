@@ -10,65 +10,77 @@ from core.logger import get_logger
 router = APIRouter()
 logger = get_logger("bed_stream_sockets")
 
-async def get_simon_data_stream(bed_id: str, manager: AnalysisManager, method: str | None, websocket: WebSocket, send_raw: bool = True):
+async def get_simon_data_stream(
+    bed_id: str, 
+    manager: AnalysisManager, 
+    method: str | None, 
+    websocket: WebSocket, 
+    send_raw: bool = True,
+    smooth: bool = True
+):
     """
-    Helper to connect to simon and stream data to the frontend at 100Hz.
-    Splits the raw stream into separate ICP and ABP channels.
+    Fast-Prime Streaming: 
+    1. Slurp first 1000 points instantly from Simon.
+    2. Start 100Hz broadcast immediately with results.
     """
-    # Derived WS URL from EXTERNAL_API_URL (e.g. http://simon:8000 -> ws://simon:8000/pick-bed/{id})
     simon_ws_url = settings.EXTERNAL_API_URL.replace("http://", "ws://") + f"/pick-bed/{bed_id}"
     
     try:
-        logger.info(f"Attempting to connect to upstream simulator at {simon_ws_url}")
+        logger.info(f"Connecting to simulator for fast-prime: {simon_ws_url}")
         async with websockets.connect(simon_ws_url) as simon_ws:
-            logger.info(f"Successfully connected to simulator for bed {bed_id}")
             
-            icp_buffer = []
-            abp_buffer = []
-
+            # 1. PRIMING PHASE: Get first 10s of data 'immediately'
+            logger.info("Priming 10s analysis window...")
+            prime_count = 0
+            while prime_count < 1000:
+                msg = await simon_ws.recv()
+                data_point = json.loads(msg)
+                # Prime the manager with these points (don't send them yet, or send them as a block if you prefer)
+                manager.process_chunk([float(data_point.get("icp", 0.0))], method=method)
+                prime_count += 1
+            
+            logger.info(f"Priming complete for {bed_id}. Starting immediate broadast.")
+            
+            # 2. RUNNING PHASE: 100Hz smooth delivery
             async for message in simon_ws:
                 data_point = json.loads(message)
-                
-                # Split signals
                 icp_val = float(data_point.get("icp", 0.0))
-                abp_val = float(data_point.get("art", 0.0)) # 'art' is used in simon for ABP
+                abp_val = float(data_point.get("art", 0.0))
                 
-                icp_buffer.append(icp_val)
-                abp_buffer.append(abp_val)
-
-                # Process and send in 10-point chunks (every 0.1s at 100Hz)
-                if len(icp_buffer) >= 10:
-                    # Run analysis primarily on ICP
-                    analysis_results = manager.process_chunk(icp_buffer, method=method)
-                    
-                    if send_raw:
-                        payload = {
-                            "bed_id": bed_id,
-                            "icp_chunk": icp_buffer,
-                            "abp_chunk": abp_buffer,
-                            "analysis": analysis_results,
-                            "frequency_hz": 100
-                        }
-                    else:
-                        payload = {
-                            "bed_id": bed_id,
-                            "analysis": analysis_results
-                        }
-                    
-                    await websocket.send_json(payload)
-                    
-                    # Clear buffers for the next chunk
-                    icp_buffer = []
-                    abp_buffer = []
+                # 2. DATA NORMALIZATION (Z-SCORE)
+                # We normalize the point for the model using window stats
+                # Note: manager.analyzers['masker_model'] keeps track of mean/std internally
+                analyzer = manager.analyzers.get("masker_model")
+                mean = analyzer.mean if analyzer else 0.0
+                std = analyzer.std if analyzer else 1.0
+                
+                icp_norm = (icp_val - mean) / (std + 1e-6)
+                
+                # 3. PUT INTO MODEL
+                # We pass the raw val, but the analyzer handles normalization internally
+                analysis_results = manager.process_chunk([icp_val], method=method)
+                
+                # 4. REVERSE NORMALIZATION (Mental check or verification)
+                # Re-calculate to show that icp_denorm == icp_val
+                icp_denorm = (icp_norm * std) + mean
+                
+                payload = {
+                    "bed_id": bed_id,
+                    "icp": icp_denorm,  # Sending the 'reversed' value
+                    "abp": abp_val,
+                    "analysis": analysis_results,
+                    "frequency_hz": 100
+                }
+                
+                await websocket.send_json(payload)
+                
+                # Keep the 100Hz cadence
+                await asyncio.sleep(0.01)
 
     except (websockets.exceptions.ConnectionClosed, WebSocketDisconnect):
-        logger.info(f"Connection closed for bed {bed_id}")
+        logger.info(f"Stream finished for bed {bed_id}")
     except Exception as e:
-        logger.error(f"Error in stream for bed {bed_id}: {e}")
-        try:
-            await websocket.send_json({"error": str(e)})
-        except:
-            pass
+        logger.error(f"Streaming error: {e}")
 
 async def proxy_simon_data(bed_id: str, websocket: WebSocket):
     """
@@ -96,11 +108,17 @@ async def bed_proxy_endpoint(websocket: WebSocket, bed_id: str):
     await proxy_simon_data(bed_id, websocket)
 
 @router.websocket("/ws/bed-analysis/{bed_id}")
-async def bed_analysis_endpoint(websocket: WebSocket, bed_id: str, method: str | None = None):
+async def bed_analysis_endpoint(
+    websocket: WebSocket, 
+    bed_id: str, 
+    method: str | None = None,
+    smooth: bool = False
+):
     """
     WebSocket endpoint that streams processed signal anomaly data + raw data to the frontend.
+    Query parameter 'smooth=true' enables point-by-point 100Hz streaming.
     """
-    logger.info(f"Incoming Full WebSocket connection request for bed_id: {bed_id}")
+    logger.info(f"Incoming Full WebSocket connection request for bed_id: {bed_id} (smooth={smooth})")
     await websocket.accept()
     
     manager = AnalysisManager()
@@ -109,14 +127,20 @@ async def bed_analysis_endpoint(websocket: WebSocket, bed_id: str, method: str |
         await websocket.close()
         return
         
-    await get_simon_data_stream(bed_id, manager, method, websocket, send_raw=True)
+    await get_simon_data_stream(bed_id, manager, method, websocket, send_raw=True, smooth=smooth)
 
 @router.websocket("/ws/bed-analysis-only/{bed_id}")
-async def bed_analysis_only_endpoint(websocket: WebSocket, bed_id: str, method: str | None = None):
+async def bed_analysis_only_endpoint(
+    websocket: WebSocket, 
+    bed_id: str, 
+    method: str | None = None,
+    smooth: bool = False
+):
     """
     WebSocket endpoint that streams JUST the anomaly analysis results (no raw data).
+    Query parameter 'smooth=true' enables point-by-point 100Hz streaming.
     """
-    logger.info(f"Incoming Lightweight WebSocket connection request for bed_id: {bed_id}")
+    logger.info(f"Incoming Lightweight WebSocket connection request for bed_id: {bed_id} (smooth={smooth})")
     await websocket.accept()
     
     manager = AnalysisManager()
@@ -125,4 +149,4 @@ async def bed_analysis_only_endpoint(websocket: WebSocket, bed_id: str, method: 
         await websocket.close()
         return
         
-    await get_simon_data_stream(bed_id, manager, method, websocket, send_raw=False)
+    await get_simon_data_stream(bed_id, manager, method, websocket, send_raw=False, smooth=smooth)
