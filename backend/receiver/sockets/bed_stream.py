@@ -14,7 +14,8 @@ async def get_simon_data_stream(bed_id: str, manager: AnalysisManager, method: s
     """
     Helper to connect to simon and stream data to the frontend.
     """
-    simon_ws_url = settings.EXTERNAL_API_URL.replace("http://", "ws://") + f"/monitors/{bed_id}"
+    # Derived WS URL from EXTERNAL_API_URL (e.g. http://simon:8000 -> ws://simon:8000/pick-bed/{id})
+    simon_ws_url = settings.EXTERNAL_API_URL.replace("http://", "ws://") + f"/pick-bed/{bed_id}"
     
     try:
         logger.info(f"Attempting to connect to upstream simulator at {simon_ws_url}")

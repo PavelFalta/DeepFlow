@@ -15,16 +15,16 @@ async def list_beds():
     logger.info("Attempting to fetch list of monitors from simon API...")
     async with httpx.AsyncClient() as client:
         try:
-            # Simon API uses /monitors instead of /list-beds
-            response = await client.get(f"{settings.EXTERNAL_API_URL}/monitors")
+            # Simon API now uses /list-beds consistently
+            response = await client.get(f"{settings.EXTERNAL_API_URL}/list-beds")
             response.raise_for_status()
             logger.info("Successfully fetched monitor list.")
             return response.json()
         except httpx.RequestError as e:
-            logger.error(f"Network error connecting to simon API at /monitors: {e}")
+            logger.error(f"Network error connecting to simon API at /list-beds: {e}")
             raise HTTPException(status_code=502, detail=f"Error connecting to external API: {e}")
         except httpx.HTTPStatusError as e:
-            logger.error(f"Simon API returned HTTP Status {e.response.status_code} at /monitors")
+            logger.error(f"Simon API returned HTTP Status {e.response.status_code} at /list-beds")
             raise HTTPException(status_code=e.response.status_code, detail="External API returned an error")
 
 @router.get("/pick-bed", tags=["Beds"])
