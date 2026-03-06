@@ -207,7 +207,7 @@ function App() {
     const saved = localStorage.getItem(LANG_STORAGE_KEY)
     return saved === 'cs' ? 'cs' : 'en'
   })
-  const [showPresentationModal, setShowPresentationModal] = useState(true)
+  const [showPresentationModal, setShowPresentationModal] = useState(false)
   const [screen, setScreen] = useState(() => getScreenFromPathname(window.location.pathname))
   const [trayState, setTrayState] = useState({ collapsed: false, reason: null })
   const scrollStateRef = useRef({ lastY: 0 })
