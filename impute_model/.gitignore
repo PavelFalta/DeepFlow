@@ -2,4 +2,4 @@
 __pycache__/
 plots/
 vae_*.pt
-
+plots_*/
