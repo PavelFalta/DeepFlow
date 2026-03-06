@@ -3,8 +3,9 @@ import numpy as np
 from typing import List, Dict, Any
 
 class BaseAnalyzer(ABC):
-    def __init__(self, window_size: int = 100):
+    def __init__(self, window_size: int = 100, signal_type: str = "icp"):
         self.window_size = window_size
+        self.signal_type = signal_type
         self.buffer: List[float] = []
 
     def process(self, chunk: List[float]) -> Dict[str, Any]:

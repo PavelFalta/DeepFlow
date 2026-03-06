@@ -6,12 +6,13 @@ from .base import BaseAnalyzer
 from masker_model.model import load_trained_model
 
 class MaskerAnalyzer(BaseAnalyzer):
-    def __init__(self, window_size: int = 1000):
-        super().__init__(window_size)
+    def __init__(self, window_size: int = 1000, checkpoint_name: str = "temporal_mil_model.pt", signal_type: str = "icp"):
+        super().__init__(window_size, signal_type=signal_type)
         
         # Determine the path to the model checkpoint
         current_dir = os.path.dirname(os.path.abspath(__file__))
-        checkpoint_path = os.path.join(current_dir, "..", "masker_model", "temporal_mil_model.pt")
+        checkpoint_path = os.path.join(current_dir, "..", "masker_model", checkpoint_name)
+        self.checkpoint_name = checkpoint_name
         
         # Load the model
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -21,7 +22,7 @@ class MaskerAnalyzer(BaseAnalyzer):
             self.pool_beta = float(self.ckpt.get("pool_beta", 3.0))
             self.model_loaded = True
         except Exception as e:
-            print(f"Error loading masker model: {e}")
+            print(f"Error loading masker model {checkpoint_name}: {e}")
             self.model_loaded = False
 
     def analyze(self) -> Dict[str, Any]:
