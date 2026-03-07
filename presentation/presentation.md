@@ -1,7 +1,6 @@
 ---
 title: DeepFlow
 subtitle: detekce a odstranění anomálií v reálném čase
-author: [Martin Zeman, Filip Patera, Jakub Novák, Pavel Falta, Roman Vyshomyrskyi]
 ---
 
 
@@ -38,7 +37,9 @@ Co s parametry spočtenými ze signálů s anomáliemi?
 
 # Datová sada
 
-Databáze CHARIS, obsahující záznamy ABP a ICP pacientů s TBI, dostupná na physionet.org.
+- databáze CHARIS
+- ABP a ICP pacientů s TBI
+- dostupná na physionet.org.
 
 #
 
