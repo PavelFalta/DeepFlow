@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { WifiStatusIcon } from '../icons/WifiStatusIcon'
-import { listBeds, getReceiverWsBase } from '../api/receiver'
+import { listBeds, getReceiverWsCandidates } from '../api/receiver'
 import { UPlotSignalChart } from '../components/UPlotSignalChart'
 import { SettingsIcon } from '../icons/SettingsIcon'
 import { UserIcon } from '../icons/UserIcon'
@@ -441,25 +441,14 @@ export function MonitorScreen({ t }) {
       p.raf = window.requestAnimationFrame(tick)
     }
 
-    const wsBase = getReceiverWsBase()
-    const ws = new WebSocket(`${wsBase}/ws/bed/${encodeURIComponent(activeBedId)}?chunk_size=10`)
-    ws.binaryType = 'arraybuffer'
-    wsRef.current = ws
+    const wsUrls = getReceiverWsCandidates().map(
+      (wsBase) => `${wsBase}/ws/bed/${encodeURIComponent(activeBedId)}?chunk_size=10`
+    )
 
-    const isCurrent = () => wsRef.current === ws
-
-    ws.onopen = () => {
-      if (!isCurrent()) return
-      setConnection({ status: 'connected', error: '' })
-    }
-    ws.onerror = () => {
-      if (!isCurrent()) return
-      setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
-    }
-    ws.onclose = () => {
-      if (!isCurrent()) return
-      setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
-    }
+    let ws = null
+    let opened = false
+    let attempt = 0
+    let stopped = false
 
     const handleBinaryFrame = (buf) => {
       if (!(buf instanceof ArrayBuffer)) return
@@ -480,55 +469,102 @@ export function MonitorScreen({ t }) {
       }
     }
 
-    ws.onmessage = (event) => {
-      if (!isCurrent()) return
-      const data = event?.data
-
-      if (typeof data === 'string') {
-        try {
-          const meta = JSON.parse(data)
-          streamMetaRef.current = meta
-          const sr = Number(meta?.sample_rate_hz)
-          if (Number.isFinite(sr) && sr > 0) {
-            playbackRef.current.samplePeriodMs = 1000 / sr
-          }
-          startPlayback()
-        } catch {
-          // ignore non-JSON text frames
-        }
+    const connectNext = () => {
+      if (stopped) return
+      if (attempt >= wsUrls.length) {
+        setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket connection failed' }))
         return
       }
 
-      if (data instanceof ArrayBuffer) {
-        handleBinaryFrame(data)
-        startPlayback()
-        return
+      const url = wsUrls[attempt++]
+      ws = new WebSocket(url)
+      ws.binaryType = 'arraybuffer'
+      wsRef.current = ws
+
+      const isCurrent = () => wsRef.current === ws
+
+      ws.onopen = () => {
+        if (!isCurrent()) return
+        opened = true
+        setConnection({ status: 'connected', error: '' })
       }
 
-      // Some browsers may deliver binary frames as Blob.
-      if (typeof Blob !== 'undefined' && data instanceof Blob) {
-        data
-          .arrayBuffer()
-          .then(handleBinaryFrame)
-          .then(startPlayback)
-          .catch(() => {
+      ws.onerror = () => {
+        if (!isCurrent()) return
+        if (!opened) {
+          try {
+            ws.close()
+          } catch {
             // ignore
-          })
+          }
+          connectNext()
+          return
+        }
+        setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
+      }
+
+      ws.onclose = () => {
+        if (!isCurrent()) return
+        if (!opened) {
+          connectNext()
+          return
+        }
+        setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
+      }
+
+      ws.onmessage = (event) => {
+        if (!isCurrent()) return
+        const data = event?.data
+
+        if (typeof data === 'string') {
+          try {
+            const meta = JSON.parse(data)
+            streamMetaRef.current = meta
+            const sr = Number(meta?.sample_rate_hz)
+            if (Number.isFinite(sr) && sr > 0) {
+              playbackRef.current.samplePeriodMs = 1000 / sr
+            }
+            startPlayback()
+          } catch {
+            // ignore non-JSON text frames
+          }
+          return
+        }
+
+        if (data instanceof ArrayBuffer) {
+          handleBinaryFrame(data)
+          startPlayback()
+          return
+        }
+
+        // Some browsers may deliver binary frames as Blob.
+        if (typeof Blob !== 'undefined' && data instanceof Blob) {
+          data
+            .arrayBuffer()
+            .then(handleBinaryFrame)
+            .then(startPlayback)
+            .catch(() => {
+              // ignore
+            })
+        }
       }
     }
 
+    connectNext()
+
     return () => {
+      stopped = true
       playbackRef.current.running = false
       if (playbackRef.current.raf) {
         window.cancelAnimationFrame(playbackRef.current.raf)
         playbackRef.current.raf = 0
       }
       try {
-        ws.close()
+        wsRef.current?.close?.()
       } catch {
         // ignore
       }
-      if (wsRef.current === ws) wsRef.current = null
+      wsRef.current = null
     }
   }, [activeBedId])
 
