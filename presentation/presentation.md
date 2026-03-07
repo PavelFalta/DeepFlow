@@ -1,20 +1,21 @@
 ---
 title: DeepFlow
 subtitle: detekce a odstranění anomálií v reálném čase
+lang: cs
 ---
 
 
 #
 
-![](patient_monitor3.png)
+![Ilustrace pacienta na JIP](patient_monitor3.png)
 
 #
 
-![](head_body.png)
+![Tlak v těle versus tlak v hlavě](head_body.png)
 
 #
 
-![](signals.png)
+![Anomálie v signálu](signals.png)
 
 #
 
@@ -33,7 +34,7 @@ Co s parametry spočtenými ze signálů s anomáliemi?
 
 #
 
-![](signal_chain.png)
+![Proces zpracování signálu](signal_chain.png)
 
 # Datová sada
 
@@ -43,4 +44,5 @@ Co s parametry spočtenými ze signálů s anomáliemi?
 
 #
 
-Následuje ukázka\ldots
+
+![tinyurl.com/deep-flow](deep-flow-qr.png){width=45%}
