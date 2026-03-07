@@ -62,39 +62,76 @@ app.include_router(websocket_router)
 app.include_router(bed_stream_router)
 
 # Serve the built frontend (Vite) from backend/dist when present.
-DIST_DIR = Path(__file__).resolve().parents[1] / "dist"
+BASE_DIR = Path(__file__).resolve().parent
+
+def _find_dist_dir() -> Path:
+    # Railway can run this file either as:
+    # - /app/receiver/main.py (repo root: /app, dist: /app/dist)
+    # - /app/main.py          (repo root: /app, dist: /app/dist)
+    # This finds the closest `dist/` walking upwards, otherwise defaults to BASE_DIR/dist.
+    for p in [BASE_DIR, *list(BASE_DIR.parents)[:5]]:
+        candidate = p / "dist"
+        if candidate.is_dir():
+            return candidate
+    return BASE_DIR / "dist"
+
+DIST_DIR = _find_dist_dir()
 ASSETS_DIR = DIST_DIR / "assets"
 
-if DIST_DIR.is_dir():
-    if ASSETS_DIR.is_dir():
-        app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
+if ASSETS_DIR.is_dir():
+    app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
+else:
+    @app.get("/assets/{asset_path:path}", include_in_schema=False, response_model=None)
+    async def _missing_frontend_assets(asset_path: str):
+        return JSONResponse(
+            {
+                "detail": "Frontend assets not found. Expected built assets in dist/assets.",
+                "expected_dir": str(ASSETS_DIR),
+                "requested": asset_path,
+            },
+            status_code=404,
+        )
 
-    @app.get("/", include_in_schema=False)
-    async def _frontend_index() -> FileResponse | JSONResponse:
-        index = DIST_DIR / "index.html"
-        if index.is_file():
-            return FileResponse(index)
-        return JSONResponse({"detail": "Frontend not built (missing dist/index.html)."}, status_code=404)
 
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def _frontend_spa_fallback(full_path: str, request: Request) -> FileResponse | JSONResponse:
-        candidate = DIST_DIR / full_path if full_path else None
-        if candidate is not None and candidate.is_file():
-            return FileResponse(candidate)
+@app.get("/", include_in_schema=False, response_model=None)
+async def _frontend_index():
+    index = DIST_DIR / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return JSONResponse(
+        {
+            "detail": "Frontend not available (missing dist/index.html).",
+            "expected_file": str(index),
+        },
+        status_code=404,
+    )
 
-        # If the request looks like it's for a file (has an extension), keep 404.
-        if full_path and "." in Path(full_path).name:
-            return JSONResponse({"detail": "Not found."}, status_code=404)
 
-        # Only fall back to index.html for browser navigations.
-        accept = request.headers.get("accept", "")
-        if "text/html" not in accept:
-            return JSONResponse({"detail": "Not found."}, status_code=404)
+@app.get("/{full_path:path}", include_in_schema=False, response_model=None)
+async def _frontend_spa_fallback(full_path: str, request: Request):
+    candidate = DIST_DIR / full_path if full_path else None
+    if candidate is not None and candidate.is_file():
+        return FileResponse(candidate)
 
-        index = DIST_DIR / "index.html"
-        if index.is_file():
-            return FileResponse(index)
-        return JSONResponse({"detail": "Frontend not built (missing dist/index.html)."}, status_code=404)
+    # If the request looks like it's for a file (has an extension), keep 404.
+    if full_path and "." in Path(full_path).name:
+        return JSONResponse({"detail": "Not found."}, status_code=404)
+
+    # Only fall back to index.html for browser navigations.
+    accept = request.headers.get("accept", "")
+    if "text/html" not in accept:
+        return JSONResponse({"detail": "Not found."}, status_code=404)
+
+    index = DIST_DIR / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return JSONResponse(
+        {
+            "detail": "Frontend not available (missing dist/index.html).",
+            "expected_file": str(index),
+        },
+        status_code=404,
+    )
 
 
 if __name__ == "__main__":
