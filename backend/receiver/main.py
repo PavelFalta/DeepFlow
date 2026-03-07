@@ -11,6 +11,7 @@ from sockets.echo import router as websocket_router
 from sockets.bed_stream import router as bed_stream_router
 from analysis.registry import ModelRegistry
 from analysis.sessions import BedSessionManager
+from analysis.import_jobs import ImportJobManager
 
 logger = get_logger("main")
 
@@ -23,6 +24,7 @@ async def lifespan(app: FastAPI):
     simon_ws = external_api_ws_base_url(settings.EXTERNAL_API_URL)
     app.state.model_registry = registry
     app.state.bed_session_manager = BedSessionManager(registry=registry, simon_base_ws_url=simon_ws)
+    app.state.import_job_manager = ImportJobManager()
     logger.info(f"Receiver connected external simon WS base: {simon_ws}")
     yield
     logger.info("DeepFlow Receiver Backend is shutting down...")

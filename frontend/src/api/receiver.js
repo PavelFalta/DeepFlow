@@ -29,3 +29,18 @@ export async function listBeds({ signal } = {}) {
   return data
 }
 
+export async function startImportHdf5({ file, signal } = {}) {
+  if (!file) throw new Error('Missing file')
+  const base = getReceiverHttpBase()
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await fetch(`${base}/import-hdf5`, { method: 'POST', body: fd, signal })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`Failed to import HDF5 (${res.status})${text ? `: ${text}` : ''}`)
+  }
+  const data = await res.json()
+  if (!data?.job_id) throw new Error('Import response missing job_id')
+  return data
+}
+
