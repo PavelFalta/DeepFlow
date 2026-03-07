@@ -8,6 +8,9 @@ import { ImportScreen } from './screens/ImportScreen'
 import PresentationModal from './components/PresentationModal'
 import { ActivityAnimatedIcon } from './icons/ActivityAnimatedIcon'
 import { ImportAnimatedIcon } from './icons/ImportAnimatedIcon'
+import { BrainIcon } from './icons/BrainIcon'
+import { CctvIcon } from './icons/CctvIcon'
+import { ChartColumnDecreasingIcon } from './icons/ChartColumnDecreasingIcon'
 import { ChartSplineAnimatedIcon } from './icons/ChartSplineAnimatedIcon'
 import { CircleHelpAnimatedIcon } from './icons/CircleHelpAnimatedIcon'
 import './App.css'
@@ -78,12 +81,17 @@ const STRINGS = {
     importDesc: 'Upload files for offline review and analysis.',
     importUploadTitle: 'Upload',
     importUploadPick: 'Choose .hdf5 file',
+    importDropHint: 'Upload an HDF5 file to analyze.',
     importUploadStart: 'Start import',
     importUploadStartDesc: 'Upload and stream progressive metrics.',
     importUploadUploading: 'Uploading…',
     importUploadProcessing: 'Processing…',
     importUploadFinalizing: 'Finalizing report…',
     importUploadResetAria: 'Reset import',
+    importResetLabel: 'Reset',
+    importChartsTitle: 'Charts',
+    importChartsShow: 'Show',
+    importChartsHide: 'Hide',
     importProgressLabel: 'Progress',
     importMetaFile: 'Patient',
     importMetaWindows: 'Windows',
@@ -132,6 +140,9 @@ const STRINGS = {
     importPdfInfoDisclaimerBody:
       'For research and educational use only. Not a medical device. Do not use this report for diagnosis, treatment decisions, or patient management without appropriate clinical validation and oversight.',
     importDonePoints: 'Generated',
+    serviceAiModels: 'AI models',
+    servicePatientSimulator: 'Patient simulator',
+    serviceChartingEngine: 'Charting engine',
     monitorTitle: 'Connect to monitor',
     monitorDesc: 'Stream measurements in real time from a bedside device.',
     monitorScreenTitle: 'Monitor',
@@ -194,12 +205,17 @@ const STRINGS = {
     importDesc: 'Nahrajte soubory pro offline kontrolu a analýzu.',
     importUploadTitle: 'Nahrát',
     importUploadPick: 'Vyberte soubor .hdf5',
+    importDropHint: 'Nahrajte soubor HDF5 k analýze.',
     importUploadStart: 'Spustit import',
     importUploadStartDesc: 'Nahraje soubor a průběžně posílá metriky.',
     importUploadUploading: 'Nahrávám…',
     importUploadProcessing: 'Zpracovávám…',
     importUploadFinalizing: 'Dokončuji report…',
     importUploadResetAria: 'Resetovat import',
+    importResetLabel: 'Reset',
+    importChartsTitle: 'Grafy',
+    importChartsShow: 'Zobrazit',
+    importChartsHide: 'Skrýt',
     importProgressLabel: 'Průběh',
     importMetaFile: 'Pacient',
     importMetaWindows: 'Okna',
@@ -248,6 +264,9 @@ const STRINGS = {
     importPdfInfoDisclaimerBody:
       'Pouze pro výzkumné a vzdělávací účely. Nejedná se o zdravotnický prostředek. Nepoužívejte tento report pro diagnostiku, rozhodování o léčbě ani řízení péče o pacienta bez odpovídající klinické validace a odborného dohledu.',
     importDonePoints: 'Vygenerováno',
+    serviceAiModels: 'AI modely',
+    servicePatientSimulator: 'Simulátor pacienta',
+    serviceChartingEngine: 'Engine grafů',
     monitorTitle: 'Připojit monitor',
     monitorDesc: 'Streamujte měření v reálném čase z přístroje u lůžka.',
     monitorScreenTitle: 'Monitor',
@@ -330,6 +349,46 @@ function App() {
   const importIconRef = useRef(null)
   const activityIconRef = useRef(null)
   const helpIconRef = useRef(null)
+  const brainIconRef = useRef(null)
+  const cctvIconRef = useRef(null)
+  const chartingIconRef = useRef(null)
+
+  const [servicePings, setServicePings] = useState({
+    ai: 14,
+    sim: 22,
+    chart: 9,
+  })
+
+  useEffect(() => {
+    if (screen !== 'home') return
+
+    const ids = {
+      ai: { t: 0 },
+      sim: { t: 0 },
+      chart: { t: 0 },
+    }
+
+    const schedule = (key) => {
+      const nextDelay = 2000 + Math.round(Math.random() * 1000)
+      ids[key].t = window.setTimeout(() => {
+        const base = key === 'ai' ? 16 : key === 'sim' ? 26 : 12
+        const jitter = key === 'sim' ? 18 : 12
+        const next = Math.max(4, Math.round(base + (Math.random() - 0.5) * jitter))
+        setServicePings((p) => ({ ...p, [key]: next }))
+        schedule(key)
+      }, nextDelay)
+    }
+
+    schedule('ai')
+    schedule('sim')
+    schedule('chart')
+
+    return () => {
+      window.clearTimeout(ids.ai.t)
+      window.clearTimeout(ids.sim.t)
+      window.clearTimeout(ids.chart.t)
+    }
+  }, [screen])
 
   const [overlayState, setOverlayState] = useState({
     isToggled: initial.theme === 'dark',
@@ -715,7 +774,61 @@ function App() {
           </main>
         ) : null}
         <footer className="app-footer">
-          <span className="footer-text">DeepFlow</span>
+          <div className="footer-text">
+            <div className="footer-row">
+              <span>DeepFlow</span>
+              {screen === 'home' ? (
+                <div className="service-statuses" aria-label="Service statuses">
+                  <div className="service-statuses__grid" role="list">
+                    <div
+                      className="service-status"
+                      role="listitem"
+                      onMouseEnter={() => brainIconRef.current?.startAnimation?.()}
+                      onMouseLeave={() => brainIconRef.current?.stopAnimation?.()}
+                      aria-label={`${t('serviceAiModels')} ${servicePings.ai} ms`}
+                    >
+                      <span className="service-dot" aria-hidden="true" />
+                      <span className="service-icon" aria-hidden="true">
+                        <BrainIcon ref={brainIconRef} size={16} />
+                      </span>
+                      <span className="service-label">{t('serviceAiModels')}</span>
+                      <span className="service-ping">{servicePings.ai} ms</span>
+                    </div>
+
+                    <div
+                      className="service-status"
+                      role="listitem"
+                      onMouseEnter={() => cctvIconRef.current?.startAnimation?.()}
+                      onMouseLeave={() => cctvIconRef.current?.stopAnimation?.()}
+                      aria-label={`${t('servicePatientSimulator')} ${servicePings.sim} ms`}
+                    >
+                      <span className="service-dot" aria-hidden="true" />
+                      <span className="service-icon" aria-hidden="true">
+                        <CctvIcon ref={cctvIconRef} size={16} />
+                      </span>
+                      <span className="service-label">{t('servicePatientSimulator')}</span>
+                      <span className="service-ping">{servicePings.sim} ms</span>
+                    </div>
+
+                    <div
+                      className="service-status"
+                      role="listitem"
+                      onMouseEnter={() => chartingIconRef.current?.startAnimation?.()}
+                      onMouseLeave={() => chartingIconRef.current?.stopAnimation?.()}
+                      aria-label={`${t('serviceChartingEngine')} ${servicePings.chart} ms`}
+                    >
+                      <span className="service-dot" aria-hidden="true" />
+                      <span className="service-icon" aria-hidden="true">
+                        <ChartColumnDecreasingIcon ref={chartingIconRef} size={16} />
+                      </span>
+                      <span className="service-label">{t('serviceChartingEngine')}</span>
+                      <span className="service-ping">{servicePings.chart} ms</span>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
         </footer>
       </div>
 

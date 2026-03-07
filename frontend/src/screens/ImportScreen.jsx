@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { getReceiverHttpBase, startImportHdf5 } from '../api/receiver'
 import { UPlotCppoptChart } from '../components/UPlotCppoptChart'
 import { UPlotTimeseriesChart } from '../components/UPlotTimeseriesChart'
+import { CloudDownloadIcon } from '../icons/CloudDownloadIcon'
+import { HardDriveUploadIcon } from '../icons/HardDriveUploadIcon'
+import { RefreshCWIcon } from '../icons/RefreshCWIcon'
 import { jsPDF } from 'jspdf'
 
 function clamp01(x) {
@@ -17,6 +20,11 @@ function formatPct01(x) {
 export function ImportScreen({ t }) {
   const esRef = useRef(null)
   const abortRef = useRef(null)
+  const fileInputRef = useRef(null)
+  const dragDepthRef = useRef(0)
+  const uploadIconRef = useRef(null)
+  const downloadIconRef = useRef(null)
+  const resetIconRef = useRef(null)
   const cppoptChartRef = useRef(null)
   const mapChartRef = useRef(null)
   const icpChartRef = useRef(null)
@@ -45,10 +53,11 @@ export function ImportScreen({ t }) {
   const [final, setFinal] = useState(null)
   const [pdf, setPdf] = useState({ state: 'idle', error: '' }) // idle | downloading | done | error
   const [reportExpanded, setReportExpanded] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
 
   const receiverBase = useMemo(() => getReceiverHttpBase(), [])
 
-  const resetSession = () => {
+  const resetSessionState = () => {
     if (pollRef.current.timer) window.clearTimeout(pollRef.current.timer)
     pollRef.current = { timer: 0, tries: 0 }
     try {
@@ -79,6 +88,12 @@ export function ImportScreen({ t }) {
     setReportExpanded(false)
   }
 
+  const resetAll = () => {
+    resetSessionState()
+    setFile(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
   useEffect(() => {
     return () => {
       try {
@@ -91,9 +106,7 @@ export function ImportScreen({ t }) {
     }
   }, [])
 
-  const canStart = status.state === 'idle' && file
-  const canReset = status.state !== 'idle'
-  const canPrint = !!final
+  const isBusy = status.state === 'uploading' || status.state === 'streaming' || status.state === 'finalizing'
   const canDownload = !!final && pdf.state !== 'downloading'
 
   const filenameStem = useMemo(() => {
@@ -374,6 +387,7 @@ export function ImportScreen({ t }) {
       setMetrics((m) => ({ ...m, cppopt_value: Number(cppoptValue) }))
     }
     setStatus({ state: 'done', error: '' })
+    setReportExpanded(true)
     try {
       esRef.current?.close?.()
     } catch {
@@ -381,16 +395,17 @@ export function ImportScreen({ t }) {
     }
   }
 
-  const start = async () => {
-    if (!file) return
-    resetSession()
+  const start = async (fileArg) => {
+    const currentFile = fileArg || file
+    if (!currentFile) return
+    resetSessionState()
     setStatus({ state: 'uploading', error: '' })
     const ac = new AbortController()
     abortRef.current = ac
 
     let job
     try {
-      job = await startImportHdf5({ file, signal: ac.signal })
+      job = await startImportHdf5({ file: currentFile, signal: ac.signal })
     } catch (e) {
       setStatus({ state: 'error', error: String(e?.message || e) })
       return
@@ -503,6 +518,17 @@ export function ImportScreen({ t }) {
     es.onerror = onError
   }
 
+  const acceptFile = (nextFile) => {
+    if (!nextFile) return
+    if (isBusy) return
+    // If we're done/error, start a fresh session.
+    if (status.state === 'done' || status.state === 'error') resetSessionState()
+    setFile(nextFile)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+    // Auto-start import immediately after selection.
+    start(nextFile)
+  }
+
   // If the SSE stream drops the terminal event, fall back to polling the result endpoint once we hit 100%.
   useEffect(() => {
     if (final) return
@@ -592,281 +618,268 @@ export function ImportScreen({ t }) {
   const formatSeries = (arr) => (Array.isArray(arr) ? arr.map((v) => (Number.isFinite(Number(v)) ? Number(v) : null)) : [])
 
   return (
-    <div className="screen">
-      <h1 className="screen-h1">{t('importTitle')}</h1>
-      <p className="screen-lead">{t('importDesc')}</p>
+    <div className="screen import-min">
+      <h1 className="sr-only">{t('importTitle')}</h1>
 
-      <div className="import-grid" role="group" aria-label="HDF5 import">
-        <section className="import-card no-print" aria-label="Upload">
-          <div className="import-card-header">
-            <div className="import-card-title">{t('importUploadTitle')}</div>
-            <div className="import-card-meta" aria-label={status.state}>
-              {status.state === 'uploading'
-                ? t('importUploadUploading')
-                : status.state === 'finalizing'
-                  ? t('importUploadFinalizing')
-                  : status.state === 'streaming'
-                    ? t('importUploadProcessing')
-                    : status.state === 'done'
-                      ? t('importLiveFinal')
-                      : t('importLivePreview')}
-            </div>
+      <div
+        className={dragActive ? 'import-dropzone import-dropzone--drag' : 'import-dropzone'}
+        onDragEnter={(e) => {
+          e.preventDefault()
+          if (isBusy) return
+          dragDepthRef.current += 1
+          setDragActive(true)
+        }}
+        onDragOver={(e) => {
+          e.preventDefault()
+          if (isBusy) return
+          e.dataTransfer.dropEffect = 'copy'
+        }}
+        onDragLeave={(e) => {
+          e.preventDefault()
+          if (isBusy) return
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+          if (dragDepthRef.current === 0) setDragActive(false)
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          if (isBusy) return
+          dragDepthRef.current = 0
+          setDragActive(false)
+          const dropped = e.dataTransfer?.files?.[0] || null
+          if (!dropped) return
+          if (status.state === 'done' || status.state === 'error') resetAll()
+          acceptFile(dropped)
+        }}
+        aria-label="Import"
+      >
+        <input
+          ref={fileInputRef}
+          className="import-file-input import-file-input--hidden"
+          type="file"
+          accept=".hdf5,.h5,application/x-hdf5"
+          disabled={isBusy}
+          onChange={(e) => acceptFile(e.target.files?.[0] || null)}
+        />
+
+        <button
+          type="button"
+          className={
+            status.state === 'done'
+              ? 'import-drop import-drop--done'
+              : isBusy
+                ? 'import-drop import-drop--busy'
+                : dragActive
+                  ? 'import-drop import-drop--drag'
+                  : 'import-drop'
+          }
+          aria-label={
+            status.state === 'done'
+              ? t('importPdfDownload')
+              : isBusy
+                ? t('importUploadProcessing')
+                : t('importUploadPick')
+          }
+          disabled={isBusy}
+          onMouseEnter={() => {
+            if (status.state === 'done') downloadIconRef.current?.startAnimation?.()
+            else uploadIconRef.current?.startAnimation?.()
+          }}
+          onMouseLeave={() => {
+            if (status.state === 'done') downloadIconRef.current?.stopAnimation?.()
+            else uploadIconRef.current?.stopAnimation?.()
+          }}
+          onClick={() => {
+            if (status.state === 'done') {
+              if (canDownload) attemptDownloadPdf(final)
+              return
+            }
+            fileInputRef.current?.click?.()
+          }}
+        >
+          <span className="import-drop__inner" aria-hidden="true">
+            {isBusy ? (
+              <span className="import-spinner" />
+            ) : status.state === 'done' ? (
+              <CloudDownloadIcon ref={downloadIconRef} className="import-icon" size={30} />
+            ) : (
+              <HardDriveUploadIcon ref={uploadIconRef} className="import-icon" size={30} />
+            )}
+          </span>
+        </button>
+
+        {isBusy ? (
+          <div
+            className="import-mini-progress"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(progress.percent * 100)}
+            aria-label={t('importProgressLabel')}
+          >
+            <div className="import-mini-progress__fill" style={{ width: formatPct01(progress.percent) }} />
           </div>
+        ) : null}
 
-          <div className="import-card-body">
-            <label className="import-file">
-              <input
-                className="import-file-input"
-                type="file"
-                accept=".hdf5,.h5,application/x-hdf5"
-                disabled={status.state === 'uploading' || status.state === 'streaming'}
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-              />
-              <span className="import-file-name">{file?.name || t('importUploadPick')}</span>
-            </label>
-
-            <div className="import-actions">
-              <button type="button" className="action-card import-action" disabled={!canStart} onClick={start}>
-                <span className="action-content">
-                  <span className="action-title">{t('importUploadStart')}</span>
-                  <span className="action-desc">
-                    {status.state === 'uploading'
-                      ? t('importUploadUploading')
-                      : status.state === 'streaming'
-                        ? t('importUploadProcessing')
-                        : status.state === 'finalizing'
-                          ? t('importUploadFinalizing')
-                          : t('importUploadStartDesc')}
-                  </span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="icon-button"
-                disabled={!canReset}
-                aria-label={t('importUploadResetAria')}
-                onClick={resetSession}
-              >
-                ↺
-              </button>
-            </div>
-
-            <div className="import-progress" aria-label="Progress">
-              <div className="import-progress-row">
-                <div className="import-progress-label">{t('importProgressLabel')}</div>
-                <div className="import-progress-meta">
-                  {progress.total ? `${progress.processed}/${progress.total}` : '—'} ({formatPct01(progress.percent)})
-                </div>
-              </div>
-              <div className="import-progress-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.percent * 100)}>
-                <div className="import-progress-fill" style={{ width: formatPct01(progress.percent) }} />
-              </div>
-            </div>
-
-            {status.state === 'error' ? (
-              <div className="screen-note">
-                {t('importErrorPrefix')}: {status.error}
+        <div className="import-aux no-print">
+          <div className="import-under">
+            {file?.name ? (
+              <div className="import-filename" aria-label="File">
+                {file.name}
               </div>
             ) : null}
-            {status.state === 'done' && pdf.state === 'downloading' ? (
-              <div className="screen-note">{t('importPdfAutoNote')}</div>
-            ) : null}
-            {status.state === 'done' && pdf.state === 'error' ? (
-              <div className="screen-note">
-                {t('importErrorPrefix')}: {pdf.error}
-              </div>
-            ) : null}
-            {meta ? (
-              <div className="screen-note">
-                {t('importMetaFile')}: <b>{patientDisplayName}</b> · {t('importMetaWindows')}: <b>{meta.total_windows}</b> ·{' '}
-                {t('importMetaWindowLen')}: <b>{meta.window_len}</b>
-              </div>
-            ) : null}
+            <div className="import-hint">{t('importDropHint')}</div>
           </div>
-        </section>
 
-        <section className="import-card no-print" aria-label="Metrics preview">
-          <div className="import-card-header">
-            <div className="import-card-title">{t('importLiveTitle')}</div>
-            <div className="import-card-meta">{status.state === 'done' ? t('importLiveFinal') : t('importLivePreview')}</div>
+          {(status.state === 'done' || status.state === 'error') && file ? (
+            <button
+              type="button"
+              className="import-reset"
+              aria-label={t('importUploadResetAria')}
+              onMouseEnter={() => resetIconRef.current?.startAnimation?.()}
+              onMouseLeave={() => resetIconRef.current?.stopAnimation?.()}
+              onClick={resetAll}
+            >
+              <span className="import-reset__icon" aria-hidden="true">
+                <RefreshCWIcon ref={resetIconRef} size={18} />
+              </span>
+              <span className="import-reset__label">{t('importResetLabel')}</span>
+            </button>
+          ) : null}
+        </div>
+
+        {status.state === 'error' ? (
+          <div className="import-toast no-print" role="alert">
+            {status.error}
           </div>
-          <div className="import-card-body">
-            <div className="import-metrics">
-              <div className="import-metric">
-                <div className="import-metric-k">{t('importMetricMap')}</div>
-                <div className="import-metric-v">{lastMap == null ? '—' : Number(lastMap).toFixed(2)}</div>
-              </div>
-              <div className="import-metric">
-                <div className="import-metric-k">{t('importMetricMeanIcp')}</div>
-                <div className="import-metric-v">{lastIcp == null ? '—' : Number(lastIcp).toFixed(2)}</div>
-              </div>
-              <div className="import-metric">
-                <div className="import-metric-k">{t('importMetricCpp')}</div>
-                <div className="import-metric-v">{lastCpp == null ? '—' : Number(lastCpp).toFixed(2)}</div>
-              </div>
-              <div className="import-metric">
-                <div className="import-metric-k">{t('importMetricPrx')}</div>
-                <div className="import-metric-v">
-                  {lastPrx == null || !Number.isFinite(lastPrx) ? '—' : Number(lastPrx).toFixed(3)}
-                </div>
-              </div>
-              <div className="import-metric">
-                <div className="import-metric-k">{t('importMetricCppopt')}</div>
-                <div className="import-metric-v">
-                  {metrics.cppopt_value == null || !Number.isFinite(metrics.cppopt_value) ? '—' : Number(metrics.cppopt_value).toFixed(1)}
-                </div>
-              </div>
-            </div>
-
-            <div className="import-actions import-actions--bottom">
-              <button
-                type="button"
-                className="action-card import-action"
-                disabled={!canDownload}
-                onClick={() => attemptDownloadPdf(final)}
-              >
-                <span className="action-content">
-                  <span className="action-title">{t('importPdfDownload')}</span>
-                  <span className="action-desc">{t('importPdfDownloadDesc')}</span>
-                </span>
-              </button>
-
-              <button type="button" className="icon-button" disabled={!canPrint} aria-label={t('importPdfPrint')} onClick={() => window.print()}>
-                ⎙
-              </button>
-            </div>
+        ) : pdf.state === 'error' ? (
+          <div className="import-toast no-print" role="alert">
+            {pdf.error}
           </div>
-        </section>
+        ) : null}
       </div>
 
       {final ? (
-        <div className="import-report" aria-label="Report">
-          <div className="import-report-header">
-            <div className="import-report-title">{t('importReportTitle')}</div>
-            <div className="import-report-meta">
-              <span className="import-report-pill">
-                {t('importReportFilePill')}: <b>{patientDisplayName}</b>
-              </span>
-              <span className="import-report-pill">
-                {t('importReportCppoptPill')}: <b>{Number.isFinite(Number(cppoptValue)) ? Number(cppoptValue).toFixed(1) : '—'}</b>
-              </span>
-              <button
-                type="button"
-                className="import-report-toggle no-print"
-                onClick={() => setReportExpanded((v) => !v)}
-                aria-expanded={reportExpanded ? 'true' : 'false'}
-              >
-                {reportExpanded ? t('importReportToggleHide') : t('importReportToggleShow')}
-              </button>
-            </div>
+        <section className="import-charts no-print" aria-label={t('importChartsTitle')}>
+          <div className="import-charts-header">
+            <div className="import-charts-title">{t('importChartsTitle')}</div>
+            <button
+              type="button"
+              className="import-charts-toggle"
+              aria-expanded={reportExpanded ? 'true' : 'false'}
+              onClick={() => setReportExpanded((v) => !v)}
+            >
+              {reportExpanded ? t('importChartsHide') : t('importChartsShow')}
+            </button>
           </div>
 
-          <div className={pdf.state === 'downloading' ? 'pdf-export-stage' : ''}>
-            {reportExpanded || pdf.state === 'downloading' ? (
-              <div className="import-report-grid">
-                <div className="import-report-card">
-                  <UPlotCppoptChart
-                    ref={cppoptChartRef}
-                    scatterCpp={finalMetrics?.cpp_for_prx || finalMetrics?.cpp_10s || []}
-                    scatterPrx={finalMetrics?.prx_10s || []}
-                    curveX={cppoptCurveX || []}
-                    curveY={cppoptCurveY || []}
-                    poly2={cppoptPoly2 || null}
-                    cppopt={cppoptValue}
-                    binnedX={cppoptBinnedX || []}
-                    binnedY={cppoptBinnedY || []}
-                  />
-                  <div className="import-report-caption">{t('importChartCppoptInfo')}</div>
-                </div>
+          {(() => {
+            const open = reportExpanded || pdf.state === 'downloading'
+            return (
+              <div className={pdf.state === 'downloading' ? 'pdf-export-stage' : ''}>
+                <div className="import-charts-body" data-open={open ? 'true' : 'false'}>
+                  <div className="import-charts-body__inner">
+                    <div className="import-report-grid import-report-grid--minimal">
+                      <div className="import-report-card">
+                        <div className="import-chart-title">CPPopt</div>
+                        <UPlotCppoptChart
+                          ref={cppoptChartRef}
+                          scatterCpp={finalMetrics?.cpp_for_prx || finalMetrics?.cpp_10s || []}
+                          scatterPrx={finalMetrics?.prx_10s || []}
+                          curveX={cppoptCurveX || []}
+                          curveY={cppoptCurveY || []}
+                          poly2={cppoptPoly2 || null}
+                          cppopt={cppoptValue}
+                          binnedX={cppoptBinnedX || []}
+                          binnedY={cppoptBinnedY || []}
+                        />
+                      </div>
 
-                <div className="import-report-card">
-                  <UPlotTimeseriesChart
-                    ref={mapChartRef}
-                    x={xMinutes}
-                    xLabel="min"
-                    yLabel="mmHg"
-                    series={[{ label: 'MAP', color: '#d97706', data: formatSeries(seriesFromFinal('map_10s')) }]}
-                    height={220}
-                  />
-                  <div className="import-report-caption">{t('importChartMapInfo')}</div>
-                </div>
+                      <div className="import-report-card">
+                        <div className="import-chart-title">MAP</div>
+                        <UPlotTimeseriesChart
+                          ref={mapChartRef}
+                          x={xMinutes}
+                          xLabel="min"
+                          yLabel="mmHg"
+                          series={[{ label: 'MAP', color: '#d97706', data: formatSeries(seriesFromFinal('map_10s')) }]}
+                          height={220}
+                        />
+                      </div>
 
-                <div className="import-report-card">
-                  <UPlotTimeseriesChart
-                    ref={icpChartRef}
-                    x={xMinutes}
-                    xLabel="min"
-                    yLabel="mmHg"
-                    series={[{ label: 'ICP', color: '#0ea5a5', data: formatSeries(seriesFromFinal('mean_icp_10s')) }]}
-                    height={220}
-                  />
-                  <div className="import-report-caption">{t('importChartIcpInfo')}</div>
-                </div>
+                      <div className="import-report-card">
+                        <div className="import-chart-title">ICP</div>
+                        <UPlotTimeseriesChart
+                          ref={icpChartRef}
+                          x={xMinutes}
+                          xLabel="min"
+                          yLabel="mmHg"
+                          series={[{ label: 'ICP', color: '#0ea5a5', data: formatSeries(seriesFromFinal('mean_icp_10s')) }]}
+                          height={220}
+                        />
+                      </div>
 
-                <div className="import-report-card">
-                  <UPlotTimeseriesChart
-                    ref={prxChartRef}
-                    x={xMinutes}
-                    xLabel="min"
-                    yLabel=""
-                    series={[{ label: 'PRx', color: '#7c3aed', data: formatSeries(seriesFromFinal('prx_10s')) }]}
-                    height={220}
-                  />
-                  <div className="import-report-caption">{t('importChartPrxInfo')}</div>
-                </div>
+                      <div className="import-report-card">
+                        <div className="import-chart-title">PRx</div>
+                        <UPlotTimeseriesChart
+                          ref={prxChartRef}
+                          x={xMinutes}
+                          xLabel="min"
+                          yLabel=""
+                          series={[{ label: 'PRx', color: '#7c3aed', data: formatSeries(seriesFromFinal('prx_10s')) }]}
+                          height={220}
+                        />
+                      </div>
 
-                <div className="import-report-card">
-                  <UPlotTimeseriesChart
-                    ref={cppChartRef}
-                    x={xMinutes}
-                    xLabel="min"
-                    yLabel="mmHg"
-                    series={[
-                      { label: 'CPP', color: '#2563eb', data: formatSeries(seriesFromFinal('cpp_10s')) },
-                      ...(cppoptLine
-                        ? [{ label: 'CPPopt', color: '#067647', data: cppoptLine, width: 2, dash: [6, 4] }]
-                        : []),
-                    ]}
-                    height={220}
-                  />
-                  <div className="import-report-caption">{t('importChartCppInfo')}</div>
-                </div>
+                      <div className="import-report-card">
+                        <div className="import-chart-title">CPP</div>
+                        <UPlotTimeseriesChart
+                          ref={cppChartRef}
+                          x={xMinutes}
+                          xLabel="min"
+                          yLabel="mmHg"
+                          series={[
+                            { label: 'CPP', color: '#2563eb', data: formatSeries(seriesFromFinal('cpp_10s')) },
+                            ...(cppoptLine
+                              ? [{ label: 'CPPopt', color: '#067647', data: cppoptLine, width: 2, dash: [6, 4] }]
+                              : []),
+                          ]}
+                          height={220}
+                        />
+                      </div>
 
-                <div className="import-report-card">
-                  <UPlotTimeseriesChart
-                    ref={hrChartRef}
-                    x={xMinutes}
-                    xLabel="min"
-                    yLabel="bpm"
-                    series={[{ label: 'HR', color: '#b42318', data: formatSeries(seriesFromFinal('hr_10s')) }]}
-                    height={220}
-                  />
-                  <div className="import-report-caption">{t('importChartHrInfo')}</div>
-                </div>
+                      <div className="import-report-card">
+                        <div className="import-chart-title">HR</div>
+                        <UPlotTimeseriesChart
+                          ref={hrChartRef}
+                          x={xMinutes}
+                          xLabel="min"
+                          yLabel="bpm"
+                          series={[{ label: 'HR', color: '#b42318', data: formatSeries(seriesFromFinal('hr_10s')) }]}
+                          height={220}
+                        />
+                      </div>
 
-                <div className="import-report-card">
-                  <UPlotTimeseriesChart
-                    ref={sysDiaChartRef}
-                    x={xMinutes}
-                    xLabel="min"
-                    yLabel="mmHg"
-                    series={[
-                      { label: 'Sys', color: '#f59e0b', data: formatSeries(seriesFromFinal('sys_10s')) },
-                      { label: 'Dia', color: '#10b981', data: formatSeries(seriesFromFinal('dia_10s')) },
-                    ]}
-                    height={220}
-                  />
-                  <div className="import-report-caption">{t('importChartSysDiaInfo')}</div>
+                      <div className="import-report-card">
+                        <div className="import-chart-title">Sys / Dia</div>
+                        <UPlotTimeseriesChart
+                          ref={sysDiaChartRef}
+                          x={xMinutes}
+                          xLabel="min"
+                          yLabel="mmHg"
+                          series={[
+                            { label: 'Sys', color: '#f59e0b', data: formatSeries(seriesFromFinal('sys_10s')) },
+                            { label: 'Dia', color: '#10b981', data: formatSeries(seriesFromFinal('dia_10s')) },
+                          ]}
+                          height={220}
+                        />
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
-            ) : null}
-          </div>
-
-          <div className="screen-note no-print" aria-label="Final result">
-            {t('importDonePoints')}: {finalMetrics?.map_10s?.length ?? 0}
-          </div>
-        </div>
+            )
+          })()}
+        </section>
       ) : null}
     </div>
   )

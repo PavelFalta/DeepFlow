@@ -52,7 +52,7 @@ export const UPlotTimeseriesChart = forwardRef(function UPlotTimeseriesChart(
     const opts = {
       width: el.clientWidth || 700,
       height: Math.max(160, Number(height) || 220),
-      legend: { show: true },
+      legend: { show: false },
       cursor: {
         show: true,
         x: true,
