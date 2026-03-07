@@ -5,17 +5,26 @@ function toWsBase(httpBase) {
 }
 
 export function getReceiverHttpBase() {
-  return (
-    import.meta.env.VITE_RECEIVER_HTTP_BASE ||
-    // default for local dev
-    'http://localhost:8000'
-  )
+  const explicit = import.meta.env.VITE_RECEIVER_HTTP_BASE
+  if (explicit) return explicit
+
+  // Local dev default (frontend on 5173, backend on 8000).
+  if (import.meta.env.DEV) return 'http://localhost:8000'
+
+  // Production: same-origin (Railway) to avoid CORS/mixed-content issues.
+  if (typeof window !== 'undefined' && window.location?.origin) return window.location.origin
+
+  // Fallback: relative.
+  return ''
 }
 
 export function getReceiverWsBase() {
   const explicit = import.meta.env.VITE_RECEIVER_WS_BASE
   if (explicit) return explicit
-  return toWsBase(getReceiverHttpBase())
+  const httpBase = getReceiverHttpBase()
+  if (httpBase) return toWsBase(httpBase)
+  if (typeof window !== 'undefined' && window.location?.origin) return toWsBase(window.location.origin)
+  return ''
 }
 
 export async function listBeds({ signal } = {}) {
