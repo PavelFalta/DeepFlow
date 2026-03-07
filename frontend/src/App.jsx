@@ -77,6 +77,7 @@ const STRINGS = {
     brandSubtitle: 'Deep learning for clinical signal cleaning and reconstruction.',
     startTitle: 'Start The Analysis',
     startHint: 'Choose how you want to bring data into DeepFlow.',
+    referencesTitle: 'References',
     importTitle: 'Import data',
     importDesc: 'Upload files for offline review and analysis.',
     importUploadTitle: 'Upload',
@@ -210,6 +211,7 @@ const STRINGS = {
     brandSubtitle: 'Hluboké učení pro čištění a rekonstrukci klinických signálů.',
     startTitle: 'Začít Analýzu',
     startHint: 'Zvolte, jak chcete data do DeepFlow přivést.',
+    referencesTitle: 'Zdroje',
     importTitle: 'Importovat data',
     importDesc: 'Nahrajte soubory pro offline kontrolu a analýzu.',
     importUploadTitle: 'Nahrát',
@@ -792,6 +794,42 @@ function App() {
         ) : null}
         <footer className="app-footer">
           <div className="footer-text">
+            {screen === 'home' ? (
+              <section className="footer-references" aria-label={t('referencesTitle')}>
+                <div className="footer-references__title">{t('referencesTitle')}</div>
+                <ol className="footer-references__list">
+                  <li>
+                    ROZANEK, Martin; SKOLA, Josef; HORAKOVA, Lenka a TRUKHAN, Valeriia. Effect of artifacts upon the
+                    pressure reactivity index. Online. Scientific Reports. 2022, vol. 12, no. 1. ISSN 2045-2322.
+                    Dostupné z:{' '}
+                    <a href="https://doi.org/10.1038/s41598-022-19101-y" target="_blank" rel="noreferrer">
+                      https://doi.org/10.1038/s41598-022-19101-y
+                    </a>
+                    . [cit. 2026-03-07].
+                  </li>
+                  <li>
+                    LUZIUS A. STEINER; CZOSNYKA, Marek; STEFAN K. PIECHNIK; SMIELEWSKI, Peter; DORIS A. CHATFIELD et
+                    al. Continuous monitoring of cerebrovascular pressure reactivity allows determination of optimal
+                    cerebral perfusion pressure in patients with traumatic brain injury. Online. Critical Care Medicine.
+                    2002, vol. 30, no. 4, s. 733-738. ISSN 0090-3493. Dostupné z:{' '}
+                    <a href="https://doi.org/10.1097/00003246-200204000-00002" target="_blank" rel="noreferrer">
+                      https://doi.org/10.1097/00003246-200204000-00002
+                    </a>
+                    . [cit. 2026-03-07].
+                  </li>
+                  <li>
+                    TAS, Jeanette; BEQIRI, Erta; RUUD CR VAN KAAM; CZOSNYKA, Marek; JOSEPH E. DONNELLY et al. Targeting
+                    Autoregulation-Guided Cerebral Perfusion Pressure after Traumatic Brain Injury (COGiTATE): A
+                    Feasibility Randomized Controlled Clinical Trial. Online. Journal of Neurotrauma. 2021, vol. 38, no.
+                    20, s. 2790-2800. ISSN 0897-7151. Dostupné z:{' '}
+                    <a href="https://doi.org/10.1089/neu.2021.0197" target="_blank" rel="noreferrer">
+                      https://doi.org/10.1089/neu.2021.0197
+                    </a>
+                    . [cit. 2026-03-07].
+                  </li>
+                </ol>
+              </section>
+            ) : null}
             <div className="footer-row">
               <span>
                 DeepFlow © {new Date().getFullYear()}

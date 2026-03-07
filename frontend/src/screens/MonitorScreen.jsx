@@ -6,6 +6,18 @@ import { UPlotSignalChart } from '../components/UPlotSignalChart'
 import { SettingsIcon } from '../icons/SettingsIcon'
 import { UserIcon } from '../icons/UserIcon'
 
+const WS_CHUNK_SIZE_SECONDS = 10
+const PLAYBACK_CUSHION_SECONDS = 1
+const PLAYBACK_PREBUFFER_SECONDS = WS_CHUNK_SIZE_SECONDS + PLAYBACK_CUSHION_SECONDS
+
+const ALERT_CONFIRM_MS = 5000
+const HR_ALERT_HI = 150
+const HR_ALERT_LO = 40
+const MAP_ALERT_HI = 140
+const MAP_ALERT_LO = 55
+const ICP_ALERT_HI = 25
+const CPP_ALERT_LO = 50
+
 function mean(arr) {
   if (!Array.isArray(arr) || !arr.length) return 0
   let s = 0
@@ -115,15 +127,8 @@ export function MonitorScreen({ t }) {
     raf: 0,
     lastT: 0,
     samplePeriodMs: 10, // default 100Hz
-    // Instead of pushing per-sample JS objects (which causes a hitch on each chunk),
-    // keep binary frames and decode incrementally during playback.
-    frames: [],
-    frameHead: 0,
-    frameByteOffset: 0,
-    bufferedSamples: 0,
-    started: false,
-    lastFrameDurSec: 0,
-    lastSample: { abpRaw: NaN, icpRaw: NaN, abpProcessed: NaN, icpProcessed: NaN },
+    q: [],
+    head: 0,
   })
   const hasDataRef = useRef({ abp: false, icp: false })
   const buffersRef = useRef({
@@ -143,6 +148,13 @@ export function MonitorScreen({ t }) {
   const [abpStd, setAbpStd] = useState(0)
   const [icpStd, setIcpStd] = useState(0)
   const [cppStd, setCppStd] = useState(0)
+  const alarmStateRef = useRef({
+    hr: { since: null, active: false },
+    map: { since: null, active: false },
+    icp: { since: null, active: false },
+    cpp: { since: null, active: false },
+  })
+  const [activeAlerts, setActiveAlerts] = useState([])
   const [cppopt, setCppopt] = useState(() => {
     const raw = localStorage.getItem('deepflow-cppopt')
     const v = Number(raw)
@@ -195,6 +207,90 @@ export function MonitorScreen({ t }) {
     const rgb = t01 <= 0.5 ? mix(c1, c2, t01 / 0.5) : mix(c2, c3, (t01 - 0.5) / 0.5)
     return `rgb(${rgb[0]} ${rgb[1]} ${rgb[2]})`
   }, [cpp, cppopt])
+
+  useEffect(() => {
+    const nowMs = performance.now()
+    const st = alarmStateRef.current
+    const next = []
+
+    const evalAlert = ({ id, bad, confirmMs, title, valueText, tone }) => {
+      const a = st[id] || { since: null, active: false }
+      if (!bad) {
+        a.since = null
+        a.active = false
+        st[id] = a
+        return
+      }
+      if (a.since == null) a.since = nowMs
+      const active = confirmMs <= 0 ? true : nowMs - a.since >= confirmMs
+      a.active = active
+      st[id] = a
+      if (active) next.push({ id, title, valueText, tone })
+    }
+
+    const hrVal = Number(hr.bpm)
+    const mapVal = Number(abp.map)
+    const icpVal = Number(icp.avg10s)
+    const cppVal = Number(cpp)
+
+    const hrBad = abpHasData && Number.isFinite(hrVal) && (hrVal > HR_ALERT_HI || hrVal < HR_ALERT_LO)
+    const hrDir = hrVal > HR_ALERT_HI ? 'HIGH' : 'LOW'
+    evalAlert({
+      id: 'hr',
+      bad: hrBad,
+      confirmMs: ALERT_CONFIRM_MS,
+      title: `HR ${hrDir}`,
+      valueText: `${Number.isFinite(hrVal) ? Math.round(hrVal) : '—'} bpm`,
+      tone: 'danger',
+    })
+
+    const mapBad = abpHasData && Number.isFinite(mapVal) && (mapVal > MAP_ALERT_HI || mapVal < MAP_ALERT_LO)
+    const mapDir = mapVal > MAP_ALERT_HI ? 'HIGH' : 'LOW'
+    evalAlert({
+      id: 'map',
+      bad: mapBad,
+      confirmMs: ALERT_CONFIRM_MS,
+      title: `MAP ${mapDir}`,
+      valueText: `${Number.isFinite(mapVal) ? Math.round(mapVal) : '—'} mmHg`,
+      tone: 'danger',
+    })
+
+    const icpBad = icpHasData && Number.isFinite(icpVal) && icpVal > ICP_ALERT_HI
+    evalAlert({
+      id: 'icp',
+      bad: icpBad,
+      confirmMs: ALERT_CONFIRM_MS,
+      title: 'ICP HIGH',
+      valueText: `${Number.isFinite(icpVal) ? Math.round(icpVal) : '—'} mmHg`,
+      tone: 'danger',
+    })
+
+    const cppBad = icpHasData && abpHasData && Number.isFinite(cppVal) && cppVal < CPP_ALERT_LO
+    evalAlert({
+      id: 'cpp',
+      bad: cppBad,
+      confirmMs: 0,
+      title: 'CPP LOW',
+      valueText: `${Number.isFinite(cppVal) ? Math.round(cppVal) : '—'} mmHg`,
+      tone: 'danger',
+    })
+
+    const order = { hr: 1, map: 2, icp: 3, cpp: 4 }
+    next.sort((a, b) => (order[a.id] || 99) - (order[b.id] || 99))
+    setActiveAlerts(next)
+  }, [abpHasData, icpHasData, hr.bpm, abp.map, icp.avg10s, cpp])
+
+  const alarmActive = activeAlerts.length > 0
+  const primaryAlert = activeAlerts[0] || null
+  const hasAlert = useMemo(() => {
+    const s = new Set(activeAlerts.map((a) => a.id))
+    return {
+      hr: s.has('hr'),
+      map: s.has('map'),
+      icp: s.has('icp'),
+      cpp: s.has('cpp'),
+    }
+  }, [activeAlerts])
 
   useEffect(() => {
     if (!cppoptOpen) return
@@ -316,13 +412,24 @@ export function MonitorScreen({ t }) {
     }
     playbackRef.current.lastT = 0
     playbackRef.current.samplePeriodMs = 10
-    playbackRef.current.frames = []
-    playbackRef.current.frameHead = 0
-    playbackRef.current.frameByteOffset = 0
-    playbackRef.current.bufferedSamples = 0
-    playbackRef.current.started = false
-    playbackRef.current.lastFrameDurSec = 0
-    playbackRef.current.lastSample = { abpRaw: NaN, icpRaw: NaN, abpProcessed: NaN, icpProcessed: NaN }
+    playbackRef.current.q = []
+    playbackRef.current.head = 0
+
+    const pushSample = (s) => {
+      const p = playbackRef.current
+      p.q.push(s)
+      // Trim queue occasionally to keep memory bounded.
+      if (p.head > 2048) {
+        p.q = p.q.slice(p.head)
+        p.head = 0
+      }
+      // Backpressure safety: if we fall behind too far, drop oldest.
+      const maxBuffered = 5000
+      const buffered = p.q.length - p.head
+      if (buffered > maxBuffered) {
+        p.head = p.q.length - Math.floor(maxBuffered * 0.6)
+      }
+    }
 
     const consumeSample = (s) => {
       const abpRaw = s?.abpRaw
@@ -404,6 +511,13 @@ export function MonitorScreen({ t }) {
       }
     }
 
+    const getBufferedSeconds = () => {
+      const st = playbackRef.current
+      const per = Number(st.samplePeriodMs) || 10
+      const bufferedSamples = Math.max(0, st.q.length - st.head)
+      return (bufferedSamples * per) / 1000
+    }
+
     const startPlayback = () => {
       const p = playbackRef.current
       if (p.running) return
@@ -426,65 +540,9 @@ export function MonitorScreen({ t }) {
         n = Math.min(n, 25)
         st.lastT += n * per
 
-        // Keep a small intentional delay (jitter buffer) so backend hiccups don't cause underruns.
-        // This trades latency for smoothness.
-        const sr = per > 0 ? 1000 / per : 100
-        const lastFrame = Number(st.lastFrameDurSec) || 0
-        // Startup: don't add extra latency beyond the backend's first produced chunk.
-        // (If backend needs 10s to compute the first chunk, we still can't show data sooner.)
-        const startLeadSec = 0
-        // Steady-state: keep a small safety cushion so occasional backend hiccups
-        // don't cause main-thread bursts or visible stutter.
-        const minLeadSec = Math.max(0.75, Math.min(3, lastFrame ? lastFrame * 0.25 : 1.5))
-        const bufferedSec = sr > 0 ? st.bufferedSamples / sr : 0
-        if (!st.started) {
-          if (bufferedSec < startLeadSec) {
-            st.raf = window.requestAnimationFrame(tick)
-            return
-          }
-          st.started = true
-        } else if (bufferedSec < minLeadSec) {
-          // If we dip too low, slow down (skip consumption) rather than stalling the UI thread.
-          // This keeps the UI responsive while we wait for the next chunk.
-          st.raf = window.requestAnimationFrame(tick)
-          return
-        }
-
         for (let i = 0; i < n; i++) {
-          if (st.bufferedSamples <= 0) break
-
-          // Advance to the next non-empty frame if needed.
-          while (st.frameHead < st.frames.length) {
-            const f = st.frames[st.frameHead]
-            if (st.frameByteOffset < f.buf.byteLength) break
-            st.frameHead += 1
-            st.frameByteOffset = 0
-          }
-          if (st.frameHead >= st.frames.length) {
-            // Shouldn't happen if bufferedSamples is consistent, but be safe.
-            st.bufferedSamples = 0
-            break
-          }
-
-          const f = st.frames[st.frameHead]
-          const base = st.frameByteOffset
-          // 4 channels per sample, float32 little-endian.
-          const abpRaw = f.dv.getFloat32(base + 0, true)
-          const icpRaw = f.dv.getFloat32(base + 4, true)
-          const abpProcessed = f.dv.getFloat32(base + 8, true)
-          const icpProcessed = f.dv.getFloat32(base + 12, true)
-          st.frameByteOffset += 16
-          st.bufferedSamples -= 1
-
-          const s = { abpRaw, icpRaw, abpProcessed, icpProcessed }
-          st.lastSample = s
-          consumeSample(s)
-        }
-
-        // Trim old frames occasionally to keep memory bounded.
-        if (st.frameHead > 8) {
-          st.frames = st.frames.slice(st.frameHead)
-          st.frameHead = 0
+          if (st.head >= st.q.length) break
+          consumeSample(st.q[st.head++])
         }
 
         st.raf = window.requestAnimationFrame(tick)
@@ -494,8 +552,9 @@ export function MonitorScreen({ t }) {
     }
 
     const wsBase = getReceiverWsBase()
-    // Smaller chunks reduce 10s "burst" hitches and also reduce the impact of backend jitter.
-    const ws = new WebSocket(`${wsBase}/ws/bed/${encodeURIComponent(activeBedId)}?chunk_size=2`)
+    const ws = new WebSocket(
+      `${wsBase}/ws/bed/${encodeURIComponent(activeBedId)}?chunk_size=${encodeURIComponent(String(WS_CHUNK_SIZE_SECONDS))}`
+    )
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
 
@@ -520,41 +579,24 @@ export function MonitorScreen({ t }) {
       // 4 channels per sample, each float32 => 16 bytes/sample.
       if (buf.byteLength % 16 !== 0) return
 
-      const st = playbackRef.current
       const dv = new DataView(buf)
       const samples = buf.byteLength / 16
-      st.frames.push({ buf, dv, samples })
-      st.bufferedSamples += samples
-      const per = st.samplePeriodMs || 10
-      const sr = per > 0 ? 1000 / per : 100
-      if (sr > 0) st.lastFrameDurSec = samples / sr
-
-      // Backpressure safety: if we fall behind too far, drop oldest frames.
-      // Keep ~60s max buffered (based on current sample rate estimate).
-      const maxBufferedSamples = Math.max(1, Math.floor(sr * 60))
-      if (st.bufferedSamples > maxBufferedSamples) {
-        let toDrop = st.bufferedSamples - Math.floor(maxBufferedSamples * 0.7)
-        while (toDrop > 0 && st.frameHead < st.frames.length) {
-          const f = st.frames[st.frameHead]
-          const remainingBytes = Math.max(0, f.buf.byteLength - st.frameByteOffset)
-          const remainingSamples = Math.floor(remainingBytes / 16)
-          if (remainingSamples > toDrop) {
-            st.frameByteOffset += toDrop * 16
-            st.bufferedSamples -= toDrop
-            toDrop = 0
-            break
-          }
-          // Drop rest of current frame.
-          st.frameHead += 1
-          st.frameByteOffset = 0
-          st.bufferedSamples -= remainingSamples
-          toDrop -= remainingSamples
-        }
-        if (st.frameHead > 0) {
-          st.frames = st.frames.slice(st.frameHead)
-          st.frameHead = 0
-        }
+      for (let i = 0; i < samples; i++) {
+        const base = i * 16
+        pushSample({
+          abpRaw: dv.getFloat32(base + 0, true), // raw_art
+          icpRaw: dv.getFloat32(base + 4, true), // raw_icp
+          abpProcessed: dv.getFloat32(base + 8, true), // completed_art
+          icpProcessed: dv.getFloat32(base + 12, true), // completed_icp
+        })
       }
+    }
+
+    const maybeStartPlayback = () => {
+      const st = playbackRef.current
+      if (st.running) return
+      if (getBufferedSeconds() < PLAYBACK_PREBUFFER_SECONDS) return
+      startPlayback()
     }
 
     ws.onmessage = (event) => {
@@ -569,7 +611,7 @@ export function MonitorScreen({ t }) {
           if (Number.isFinite(sr) && sr > 0) {
             playbackRef.current.samplePeriodMs = 1000 / sr
           }
-          startPlayback()
+          maybeStartPlayback()
         } catch {
           // ignore non-JSON text frames
         }
@@ -578,7 +620,7 @@ export function MonitorScreen({ t }) {
 
       if (data instanceof ArrayBuffer) {
         handleBinaryFrame(data)
-        startPlayback()
+        maybeStartPlayback()
         return
       }
 
@@ -587,7 +629,7 @@ export function MonitorScreen({ t }) {
         data
           .arrayBuffer()
           .then(handleBinaryFrame)
-          .then(startPlayback)
+          .then(maybeStartPlayback)
           .catch(() => {
             // ignore
           })
@@ -622,7 +664,27 @@ export function MonitorScreen({ t }) {
   }, [cpp])
 
   return (
-    <div className="screen">
+    <div className={alarmActive ? 'screen screen--alarm' : 'screen'} data-alarm={alarmActive ? 'true' : 'false'}>
+      {alarmActive && primaryAlert ? (
+        <div className="monitor-alarm-overlay" role="status" aria-live="assertive">
+          <div className="monitor-alarm-banner" data-tone={primaryAlert.tone || 'danger'}>
+            <div className="monitor-alarm-left">
+              <div className="monitor-alarm-kicker">ALARM</div>
+              <div className="monitor-alarm-title">
+                <span className="monitor-alarm-title__stat">{primaryAlert.title}</span>
+                <span className="monitor-alarm-title__sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="monitor-alarm-title__value">{primaryAlert.valueText}</span>
+              </div>
+              {activeAlerts.length > 1 ? (
+                <div className="monitor-alarm-more">{`+${activeAlerts.length - 1} more`}</div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <AnimatePresence>
         {bedModalOpen ? (
           <motion.div
@@ -761,7 +823,10 @@ export function MonitorScreen({ t }) {
           </section>
 
           <div className="stats-stack" aria-label={t('statsTitle')}>
-            <aside className="stats-card stats-card--abp" aria-label={t('statsTitle')}>
+            <aside
+              className={hasAlert.map ? 'stats-card stats-card--abp stats-card--alarm' : 'stats-card stats-card--abp'}
+              aria-label={t('statsTitle')}
+            >
               <div className="stats-header">
                 <div className="stats-title">ABP</div>
                 <div className="stats-unit">{t('unitMmhg')}</div>
@@ -790,7 +855,7 @@ export function MonitorScreen({ t }) {
               </div>
             </aside>
 
-            <aside className="stats-card" aria-label={t('statHr')}>
+            <aside className={hasAlert.hr ? 'stats-card stats-card--alarm' : 'stats-card'} aria-label={t('statHr')}>
               <div className="stats-header">
                 <div className="stats-title">{t('statHr')}</div>
                 <div className="stats-unit">{t('unitBpm')}</div>
@@ -846,7 +911,10 @@ export function MonitorScreen({ t }) {
           </section>
 
           <div className="stats-stack" aria-label={t('statsTitle')}>
-            <aside className="stats-card stats-card--icp" aria-label={t('chartIcp')}>
+            <aside
+              className={hasAlert.icp ? 'stats-card stats-card--icp stats-card--alarm' : 'stats-card stats-card--icp'}
+              aria-label={t('chartIcp')}
+            >
               <div className="stats-header">
                 <div className="stats-title">ICP</div>
                 <div className="stats-unit">{t('unitMmhg')}</div>
@@ -868,7 +936,7 @@ export function MonitorScreen({ t }) {
               </div>
             </aside>
 
-            <aside className="stats-card" aria-label={t('statCpp')}>
+            <aside className={hasAlert.cpp ? 'stats-card stats-card--alarm' : 'stats-card'} aria-label={t('statCpp')}>
               <div className="stats-header">
                 <div className="stats-title">{t('statCpp')}</div>
                 <div className="stats-unit">{t('unitMmhg')}</div>
