@@ -1,7 +1,83 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { WifiStatusIcon } from '../icons/WifiStatusIcon'
 import { listBeds, getReceiverWsBase } from '../api/receiver'
 import { UPlotSignalChart } from '../components/UPlotSignalChart'
+import { SettingsIcon } from '../icons/SettingsIcon'
+import { UserIcon } from '../icons/UserIcon'
+
+function mean(arr) {
+  if (!Array.isArray(arr) || !arr.length) return 0
+  let s = 0
+  let n = 0
+  for (let i = 0; i < arr.length; i++) {
+    const v = Number(arr[i])
+    if (!Number.isFinite(v)) continue
+    s += v
+    n += 1
+  }
+  return n ? s / n : 0
+}
+
+function stddev(arr) {
+  if (!Array.isArray(arr) || arr.length < 2) return 0
+  let s = 0
+  let n = 0
+  for (let i = 0; i < arr.length; i++) {
+    const v = Number(arr[i])
+    if (!Number.isFinite(v)) continue
+    s += v
+    n += 1
+  }
+  if (n < 2) return 0
+  const mu = s / n
+  let ss = 0
+  for (let i = 0; i < arr.length; i++) {
+    const v = Number(arr[i])
+    if (!Number.isFinite(v)) continue
+    const d = v - mu
+    ss += d * d
+  }
+  return Math.round(Math.sqrt(ss / n))
+}
+
+function estimateHeartRateFromAbp(buf, sampleRateHz) {
+  const sr = Number(sampleRateHz)
+  if (!Array.isArray(buf) || buf.length < 20 || !Number.isFinite(sr) || sr <= 0) return 0
+
+  let lo = Infinity
+  let hi = -Infinity
+  for (let i = 0; i < buf.length; i++) {
+    const v = Number(buf[i])
+    if (!Number.isFinite(v)) continue
+    if (v < lo) lo = v
+    if (v > hi) hi = v
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi - lo < 5) return 0
+
+  const thr = lo + (hi - lo) * 0.6
+  const refractory = Math.max(1, Math.floor(sr * 0.3))
+  let peaks = 0
+  let lastPeakIdx = -refractory
+
+  for (let i = 1; i < buf.length - 1; i++) {
+    const a = Number(buf[i - 1])
+    const b = Number(buf[i])
+    const c = Number(buf[i + 1])
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) continue
+    if (b < thr) continue
+    if (b > a && b >= c && i - lastPeakIdx >= refractory) {
+      peaks += 1
+      lastPeakIdx = i
+    }
+  }
+
+  const seconds = buf.length / sr
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0
+  const bpm = Math.round((peaks / seconds) * 60)
+  if (!Number.isFinite(bpm)) return 0
+  return Math.max(0, Math.min(240, bpm))
+}
 
 function LoadingOverlay({ title, quotes, isActive }) {
   const [idx, setIdx] = useState(0)
@@ -45,23 +121,113 @@ export function MonitorScreen({ t }) {
   const hasDataRef = useRef({ abp: false, icp: false })
   const buffersRef = useRef({
     abp: [],
+    abpProc: [],
     icp: [],
-    max: 500,
+    icpProc: [],
+    max: 2000,
   })
   const statsThrottleRef = useRef({ lastAbpAt: 0, lastIcpAt: 0 })
+  const metricHistRef = useRef({ hr: [], cpp: [] })
+  const cppStdRef = useRef({ lastAt: 0 })
 
   const [abp, setAbp] = useState({ sys: 0, dia: 0, map: 0 })
-  const [icp, setIcp] = useState({ icp: 0 })
+  const [icp, setIcp] = useState({ avg10s: 0 })
+  const [hr, setHr] = useState({ bpm: 0, std: 0 })
+  const [abpStd, setAbpStd] = useState(0)
+  const [icpStd, setIcpStd] = useState(0)
+  const [cppStd, setCppStd] = useState(0)
+  const [cppopt, setCppopt] = useState(() => {
+    const raw = localStorage.getItem('deepflow-cppopt')
+    const v = Number(raw)
+    return Number.isFinite(v) ? v : 70
+  })
+  const [cppoptOpen, setCppoptOpen] = useState(false)
+  const settingsRef = useRef(null)
+  const cppoptInputRef = useRef(null)
   const [beds, setBeds] = useState([])
   const [selectedBedId, setSelectedBedId] = useState('')
   const [activeBedId, setActiveBedId] = useState('')
   const [connection, setConnection] = useState({ status: 'disconnected', error: '' })
   const [abpHasData, setAbpHasData] = useState(false)
   const [icpHasData, setIcpHasData] = useState(false)
+  const [clock, setClock] = useState(() => {
+    try {
+      return new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    } catch {
+      return ''
+    }
+  })
 
-  const wifiStatus = connection.status === 'connected' ? 'connected' : 'connecting'
+  // Show green only once we receive actual data (per signal), not just WS open.
+  const wifiAbp =
+    connection.status === 'connected' && abpHasData ? 'connected' : 'connecting'
+  const wifiIcp =
+    connection.status === 'connected' && icpHasData ? 'connected' : 'connecting'
+  const sampleRateHz = useMemo(() => {
+    const per = Number(playbackRef.current.samplePeriodMs) || 10
+    if (!Number.isFinite(per) || per <= 0) return 100
+    return 1000 / per
+  }, [activeBedId])
+  const cpp = useMemo(() => Math.round((Number(abp.map) || 0) - (Number(icp.avg10s) || 0)), [abp.map, icp.avg10s])
 
-  const bedOptions = useMemo(() => beds.map((b) => ({ id: String(b), label: String(b) })), [beds])
+  const cppColor = useMemo(() => {
+    const v = Number(cpp)
+    const opt = Number(cppopt)
+    if (!Number.isFinite(v) || !Number.isFinite(opt) || opt === 0) return 'var(--text)'
+    const dist = Math.abs(v - opt)
+    const t01 = Math.max(0, Math.min(1, dist / 30))
+    const c1 = [34, 197, 94] // green
+    const c2 = [245, 158, 11] // orange
+    const c3 = [239, 68, 68] // red
+    const lerp = (a, b, tt) => a + (b - a) * tt
+    const mix = (a, b, tt) => [
+      Math.round(lerp(a[0], b[0], tt)),
+      Math.round(lerp(a[1], b[1], tt)),
+      Math.round(lerp(a[2], b[2], tt)),
+    ]
+    const rgb = t01 <= 0.5 ? mix(c1, c2, t01 / 0.5) : mix(c2, c3, (t01 - 0.5) / 0.5)
+    return `rgb(${rgb[0]} ${rgb[1]} ${rgb[2]})`
+  }, [cpp, cppopt])
+
+  useEffect(() => {
+    if (!cppoptOpen) return
+    const id = window.setTimeout(() => cppoptInputRef.current?.focus?.(), 0)
+    return () => window.clearTimeout(id)
+  }, [cppoptOpen])
+
+  const [bedModalOpen, setBedModalOpen] = useState(false)
+  const [bedQuery, setBedQuery] = useState('')
+  const bedSearchRef = useRef(null)
+  const userIconRefs = useRef(new Map())
+
+  const getBedName = useCallback(
+    (b) => {
+      const lang = String(document?.documentElement?.lang || 'en')
+      const isCs = lang.toLowerCase().startsWith('cs')
+      return String((isCs ? b?.name_cs : b?.name_en) || b?.name_en || b?.name_cs || b?.id || '')
+    },
+    []
+  )
+
+  const selectedBed = useMemo(() => beds.find((b) => String(b?.id) === String(selectedBedId)) || null, [beds, selectedBedId])
+
+  const filteredBeds = useMemo(() => {
+    const q = bedQuery.trim().toLowerCase()
+    if (!q) return beds
+    return beds.filter((b) => {
+      const id = String(b?.id || '').toLowerCase()
+      const en = String(b?.name_en || '').toLowerCase()
+      const cs = String(b?.name_cs || '').toLowerCase()
+      return id.includes(q) || en.includes(q) || cs.includes(q)
+    })
+  }, [bedQuery, beds])
+
+  useEffect(() => {
+    if (!bedModalOpen) return
+    const id = window.setTimeout(() => bedSearchRef.current?.focus?.(), 0)
+    return () => window.clearTimeout(id)
+  }, [bedModalOpen])
+
   const loadingQuotes = useMemo(
     () => [t('loadingQuote1'), t('loadingQuote2'), t('loadingQuote3'), t('loadingQuote4'), t('loadingQuote5')],
     [t]
@@ -80,22 +246,41 @@ export function MonitorScreen({ t }) {
     setAbpHasData(false)
     setIcpHasData(false)
     buffersRef.current.abp = []
+    buffersRef.current.abpProc = []
     buffersRef.current.icp = []
+    buffersRef.current.icpProc = []
     statsThrottleRef.current.lastAbpAt = 0
     statsThrottleRef.current.lastIcpAt = 0
     setAbp({ sys: 0, dia: 0, map: 0 })
-    setIcp({ icp: 0 })
+    setIcp({ avg10s: 0 })
+    setHr({ bpm: 0, std: 0 })
+    setAbpStd(0)
+    setIcpStd(0)
+    setCppStd(0)
+    metricHistRef.current.hr = []
+    metricHistRef.current.cpp = []
     abpChartRef.current?.reset?.()
     icpChartRef.current?.reset?.()
   }
 
   useEffect(() => {
+    const id = window.setInterval(() => {
+      try {
+        setClock(new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }))
+      } catch {
+        // ignore
+      }
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  useEffect(() => {
     const ac = new AbortController()
     listBeds({ signal: ac.signal })
       .then((list) => {
-        setBeds(list)
+        setBeds(Array.isArray(list) ? list : [])
         if (list.length) {
-          const first = String(list[0])
+          const first = String(list[0]?.id || list[0])
           setSelectedBedId((curr) => curr || first)
           setActiveBedId((curr) => curr || first)
           setConnection((curr) => (curr.status === 'disconnected' ? { status: 'connecting', error: '' } : curr))
@@ -158,6 +343,11 @@ export function MonitorScreen({ t }) {
         const bufAbp = buffersRef.current.abp
         bufAbp.push(abpRaw)
         if (bufAbp.length > buffersRef.current.max) bufAbp.splice(0, bufAbp.length - buffersRef.current.max)
+        if (Number.isFinite(abpProcessed)) {
+          const bufProc = buffersRef.current.abpProc
+          bufProc.push(abpProcessed)
+          if (bufProc.length > buffersRef.current.max) bufProc.splice(0, bufProc.length - buffersRef.current.max)
+        }
         const now = performance.now()
         if (now - statsThrottleRef.current.lastAbpAt > 220) {
           statsThrottleRef.current.lastAbpAt = now
@@ -172,6 +362,20 @@ export function MonitorScreen({ t }) {
           dia = Math.round(dia)
           const map = Math.round(dia + (sys - dia) / 3)
           setAbp({ sys, dia, map })
+
+          const tailProc = buffersRef.current.abpProc.slice(
+            -Math.min(buffersRef.current.abpProc.length, Math.max(1, Math.floor(sampleRateHz * 10)))
+          )
+          setAbpStd(stddev(tailProc))
+
+          const bpm = estimateHeartRateFromAbp(
+            bufAbp.slice(-Math.min(bufAbp.length, Math.floor(sampleRateHz * 12))),
+            sampleRateHz
+          )
+          const h = metricHistRef.current.hr
+          h.push(bpm)
+          if (h.length > 24) h.splice(0, h.length - 24)
+          setHr({ bpm, std: stddev(h) })
         }
       }
 
@@ -184,10 +388,22 @@ export function MonitorScreen({ t }) {
         const bufIcp = buffersRef.current.icp
         bufIcp.push(icpRaw)
         if (bufIcp.length > buffersRef.current.max) bufIcp.splice(0, bufIcp.length - buffersRef.current.max)
+        if (Number.isFinite(icpProcessed)) {
+          const bufProc = buffersRef.current.icpProc
+          bufProc.push(icpProcessed)
+          if (bufProc.length > buffersRef.current.max) bufProc.splice(0, bufProc.length - buffersRef.current.max)
+        }
         const now = performance.now()
         if (now - statsThrottleRef.current.lastIcpAt > 220) {
           statsThrottleRef.current.lastIcpAt = now
-          setIcp({ icp: Math.round(icpRaw) })
+          const win = Math.max(1, Math.floor(sampleRateHz * 10))
+          const tail = bufIcp.slice(-Math.min(bufIcp.length, win))
+          setIcp({ avg10s: Math.round(mean(tail)) })
+
+          const tailProc = buffersRef.current.icpProc.slice(
+            -Math.min(buffersRef.current.icpProc.length, Math.max(1, Math.floor(sampleRateHz * 10)))
+          )
+          setIcpStd(stddev(tailProc))
         }
       }
     }
@@ -230,9 +446,18 @@ export function MonitorScreen({ t }) {
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
 
-    ws.onopen = () => setConnection({ status: 'connected', error: '' })
-    ws.onerror = () => setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
+    const isCurrent = () => wsRef.current === ws
+
+    ws.onopen = () => {
+      if (!isCurrent()) return
+      setConnection({ status: 'connected', error: '' })
+    }
+    ws.onerror = () => {
+      if (!isCurrent()) return
+      setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
+    }
     ws.onclose = () => {
+      if (!isCurrent()) return
       setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
     }
 
@@ -256,6 +481,7 @@ export function MonitorScreen({ t }) {
     }
 
     ws.onmessage = (event) => {
+      if (!isCurrent()) return
       const data = event?.data
 
       if (typeof data === 'string') {
@@ -302,31 +528,125 @@ export function MonitorScreen({ t }) {
       } catch {
         // ignore
       }
+      if (wsRef.current === ws) wsRef.current = null
     }
   }, [activeBedId])
 
+  useEffect(() => {
+    const now = performance.now()
+    if (now - cppStdRef.current.lastAt < 220) return
+    cppStdRef.current.lastAt = now
+    const v = Number(cpp)
+    if (!Number.isFinite(v)) return
+    const h = metricHistRef.current.cpp
+    h.push(v)
+    if (h.length > 24) h.splice(0, h.length - 24)
+    setCppStd(stddev(h))
+  }, [cpp])
+
   return (
     <div className="screen">
+      <AnimatePresence>
+        {bedModalOpen ? (
+          <motion.div
+            className="bed-modal-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('bedPickerTitle')}
+            onClick={() => setBedModalOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setBedModalOpen(false)
+            }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+          >
+            <motion.div
+              className="bed-modal"
+              onClick={(e) => e.stopPropagation()}
+              initial={{ opacity: 0, y: 10, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.98 }}
+              transition={{ type: 'spring', stiffness: 260, damping: 24 }}
+            >
+              <div className="bed-modal-header">
+                <div className="bed-modal-title">{t('bedPickerTitle')}</div>
+                <input
+                  ref={bedSearchRef}
+                  className="bed-modal-search"
+                  type="text"
+                  value={bedQuery}
+                  onChange={(e) => setBedQuery(e.target.value)}
+                  placeholder={t('bedPickerSearchPlaceholder')}
+                  aria-label={t('bedPickerSearchPlaceholder')}
+                />
+              </div>
+
+              <motion.div className="bed-tiles" layout role="list">
+                <AnimatePresence mode="popLayout">
+                  {filteredBeds.map((b) => {
+                    const id = String(b?.id || '')
+                    const name = getBedName(b)
+                    const isSelected = id && id === String(selectedBedId)
+                    const setRef = (node) => {
+                      if (!id) return
+                      if (node) userIconRefs.current.set(id, node)
+                      else userIconRefs.current.delete(id)
+                    }
+                    return (
+                      <motion.button
+                        layout
+                        key={id || name}
+                        type="button"
+                        className={isSelected ? 'bed-tile bed-tile--selected' : 'bed-tile'}
+                        role="listitem"
+                        initial={{ opacity: 0, scale: 0.98, y: 6 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.98, y: 6 }}
+                        transition={{ duration: 0.16 }}
+                        onMouseEnter={() => userIconRefs.current.get(id)?.startAnimation?.()}
+                        onMouseLeave={() => userIconRefs.current.get(id)?.stopAnimation?.()}
+                        onClick={() => {
+                          if (!id) return
+                          setBedModalOpen(false)
+                          setBedQuery('')
+                          connectToBed(id)
+                        }}
+                        aria-label={name || id}
+                      >
+                        <span className="bed-tile-icon" aria-hidden="true">
+                          <UserIcon ref={setRef} size={18} />
+                        </span>
+                        <span className="bed-tile-name">{name || '—'}</span>
+                      </motion.button>
+                    )
+                  })}
+                </AnimatePresence>
+
+                {!filteredBeds.length ? <div className="bed-empty">—</div> : null}
+              </motion.div>
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+
       <div className="monitor-toolbar">
         <div className="monitor-toolbar-left">
           <div className="monitor-toolbar-label">{t('monitorScreenTitle')}</div>
         </div>
+        <div className="monitor-toolbar-center" aria-label="Time">
+          {clock}
+        </div>
         <div className="monitor-toolbar-right">
-          <label className="bed-picker">
-            <span className="bed-picker-label">Bed</span>
-            <select
-              className="bed-picker-select"
-              value={selectedBedId}
-              onChange={(e) => connectToBed(e.target.value)}
-              aria-label="Select bed"
-            >
-              {bedOptions.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <button
+            type="button"
+            className="bed-pill"
+            aria-label={t('bedPickerOpen')}
+            onClick={() => setBedModalOpen(true)}
+          >
+            <span className="bed-pill-name">{selectedBed ? getBedName(selectedBed) : '—'}</span>
+          </button>
         </div>
       </div>
 
@@ -334,14 +654,18 @@ export function MonitorScreen({ t }) {
         <div className="signal-row">
           <section className="panel" aria-label={t('chartAbp')}>
             <div className="panel-header">
-              <div className="panel-title">{t('chartAbp')}</div>
+              <div className="panel-title">
+                {t('chartAbp')} <span className="panel-title-unit">{t('unitMmhg')}</span>
+              </div>
               <div className="panel-meta" aria-label={connection.status}>
-                <WifiStatusIcon status={wifiStatus} />
+                <WifiStatusIcon status={wifiAbp} />
               </div>
             </div>
             <div className="panel-body">
               <UPlotSignalChart
                 ref={abpChartRef}
+                signalName={t('chartAbp')}
+                sampleRateHz={sampleRateHz}
                 yMin={0}
                 yMax={250}
                 yPad={10}
@@ -359,38 +683,74 @@ export function MonitorScreen({ t }) {
             </div>
           </section>
 
-          <aside className="stats-card stats-card--abp" aria-label={t('statsTitle')}>
-            <div className="stats-header">
-              <div className="stats-title">ABP</div>
-              <div className="stats-unit">{t('unitMmhg')}</div>
-            </div>
-            <div className="stats-main">
-              <div className="stats-big">
-                <span className="stats-big-value">{abp.sys}</span>
-                <span className="stats-big-sep">/</span>
-                <span className="stats-big-value">{abp.dia}</span>
+          <div className="stats-stack" aria-label={t('statsTitle')}>
+            <aside className="stats-card stats-card--abp" aria-label={t('statsTitle')}>
+              <div className="stats-header">
+                <div className="stats-title">ABP</div>
+                <div className="stats-unit">{t('unitMmhg')}</div>
               </div>
-              <div className="stats-subrow">
-                <div className="stat">
-                  <div className="stat-label">{t('statMap')}</div>
-                  <div className="stat-value">{abp.map}</div>
+              <div className="stats-main">
+                <div className="stats-big">
+                  <span className="stats-big-value">{abpHasData ? abp.sys : '—'}</span>
+                  <span className="stats-big-sep">/</span>
+                  <span className="stats-big-value">{abpHasData ? abp.dia : '—'}</span>
+                </div>
+                <div className="stats-subrow">
+                  <div className="stat">
+                    <div className="stat-label">{t('statMap')}</div>
+                    <div className="stat-value stat-value--with-std">
+                      <span>{abpHasData ? abp.map : '—'}</span>
+                      <span className="stat-std" aria-label="Standard deviation">
+                        <span className="pm-stack" aria-hidden="true">
+                          <span>+</span>
+                          <span>−</span>
+                        </span>
+                        <span className="stat-std__value">{abpHasData ? abpStd : '—'}</span>
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          </aside>
+            </aside>
+
+            <aside className="stats-card" aria-label={t('statHr')}>
+              <div className="stats-header">
+                <div className="stats-title">{t('statHr')}</div>
+                <div className="stats-unit">{t('unitBpm')}</div>
+              </div>
+              <div className="stats-main">
+                <div className="stat">
+                  <div className="stat-value stat-value--large stat-value--with-std">
+                    <span>{abpHasData ? hr.bpm : '—'}</span>
+                    <span className="stat-std" aria-label="Standard deviation">
+                      <span className="pm-stack" aria-hidden="true">
+                        <span>+</span>
+                        <span>−</span>
+                      </span>
+                      <span className="stat-std__value">{abpHasData ? hr.std : '—'}</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
         </div>
 
         <div className="signal-row">
           <section className="panel" aria-label={t('chartIcp')}>
             <div className="panel-header">
-              <div className="panel-title">{t('chartIcp')}</div>
+              <div className="panel-title">
+                {t('chartIcp')} <span className="panel-title-unit">{t('unitMmhg')}</span>
+              </div>
               <div className="panel-meta" aria-label={connection.status}>
-                <WifiStatusIcon status={wifiStatus} />
+                <WifiStatusIcon status={wifiIcp} />
               </div>
             </div>
             <div className="panel-body">
               <UPlotSignalChart
                 ref={icpChartRef}
+                signalName={t('chartIcp')}
+                sampleRateHz={sampleRateHz}
                 yMin={0}
                 yMax={50}
                 yPad={2}
@@ -408,18 +768,105 @@ export function MonitorScreen({ t }) {
             </div>
           </section>
 
-          <aside className="stats-card stats-card--icp" aria-label={t('statsTitle')}>
-            <div className="stats-header">
-              <div className="stats-title">ICP</div>
-              <div className="stats-unit">{t('unitMmhg')}</div>
-            </div>
-            <div className="stats-main">
-              <div className="stat">
-                <div className="stat-label">{t('statNow')}</div>
-                <div className="stat-value stat-value--large">{icp.icp}</div>
+          <div className="stats-stack" aria-label={t('statsTitle')}>
+            <aside className="stats-card stats-card--icp" aria-label={t('chartIcp')}>
+              <div className="stats-header">
+                <div className="stats-title">ICP</div>
+                <div className="stats-unit">{t('unitMmhg')}</div>
               </div>
-            </div>
-          </aside>
+              <div className="stats-main">
+                <div className="stat">
+                  <div className="stat-label">{t('statAvg10s')}</div>
+                  <div className="stat-value stat-value--large stat-value--with-std">
+                    <span>{icpHasData ? icp.avg10s : '—'}</span>
+                    <span className="stat-std" aria-label="Standard deviation">
+                      <span className="pm-stack" aria-hidden="true">
+                        <span>+</span>
+                        <span>−</span>
+                      </span>
+                      <span className="stat-std__value">{icpHasData ? icpStd : '—'}</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <aside className="stats-card" aria-label={t('statCpp')}>
+              <div className="stats-header">
+                <div className="stats-title">{t('statCpp')}</div>
+                <div className="stats-unit">{t('unitMmhg')}</div>
+              </div>
+              <div className="stats-main">
+                <div className="stat">
+                  <div className="stat-value stat-value--large stat-value--with-std">
+                    <span className="cpp-value" style={{ color: icpHasData && abpHasData ? cppColor : 'var(--text)' }}>
+                      {icpHasData && abpHasData ? cpp : '—'}
+                    </span>
+                    <span className="stat-std" aria-label="Standard deviation">
+                      <span className="pm-stack" aria-hidden="true">
+                        <span>+</span>
+                        <span>−</span>
+                      </span>
+                      <span className="stat-std__value">{icpHasData && abpHasData ? cppStd : '—'}</span>
+                    </span>
+                  </div>
+                </div>
+                <div className="cppopt-row">
+                  <div
+                    className="cppopt-morph"
+                    data-open={cppoptOpen ? 'true' : 'false'}
+                    role="group"
+                    aria-label={t('setCppopt')}
+                    onMouseEnter={() => settingsRef.current?.startAnimation?.()}
+                    onMouseLeave={() => settingsRef.current?.stopAnimation?.()}
+                    onClick={() => {
+                      if (cppoptOpen) return
+                      setCppoptOpen(true)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        if (!cppoptOpen) setCppoptOpen(true)
+                      }
+                      if (e.key === 'Escape') {
+                        setCppoptOpen(false)
+                      }
+                    }}
+                    tabIndex={0}
+                  >
+                    <span className="cppopt-morph__icon" aria-hidden="true">
+                      <SettingsIcon ref={settingsRef} size={16} aria-hidden="true" />
+                    </span>
+                    <span className="cppopt-morph__label">{t('setCppopt')}</span>
+                    <input
+                      ref={cppoptInputRef}
+                      className="cppopt-morph__input"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      placeholder="0"
+                      value={Number.isFinite(Number(cppopt)) ? String(cppopt) : ''}
+                      onChange={(e) => {
+                        const cleaned = String(e.target.value).replace(/[^\d.-]/g, '')
+                        // allow empty while editing
+                        if (cleaned === '') {
+                          setCppopt(0)
+                          localStorage.setItem('deepflow-cppopt', '0')
+                          return
+                        }
+                        const v = Number(cleaned)
+                        if (!Number.isFinite(v)) return
+                        setCppopt(v)
+                        localStorage.setItem('deepflow-cppopt', String(v))
+                      }}
+                      onBlur={() => setCppoptOpen(false)}
+                      aria-label={t('statCppopt')}
+                    />
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
         </div>
       </div>
     </div>

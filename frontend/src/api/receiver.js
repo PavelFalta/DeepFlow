@@ -27,6 +27,17 @@ export async function listBeds({ signal } = {}) {
   const data = await res.json()
   if (!Array.isArray(data)) return []
   return data
+    .map((b) => {
+      if (typeof b === 'string') return { id: b, name_en: b, name_cs: b }
+      const id = b?.id != null ? String(b.id) : ''
+      if (!id) return null
+      return {
+        id,
+        name_en: String(b?.name_en || id),
+        name_cs: String(b?.name_cs || id),
+      }
+    })
+    .filter(Boolean)
 }
 
 export async function startImportHdf5({ file, signal } = {}) {

@@ -7,6 +7,8 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
     yMin = 0,
     yMax = 1,
     yPad = 5,
+    sampleRateHz = 100,
+    signalName = '',
     colorRaw = '#D97706',
     colorProcessed = '#0B5FFF',
     labelRaw = 'Raw',
@@ -99,6 +101,15 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
     const axisColor = getVar('--muted', '#666')
     const gridColor = getVar('--border', '#ddd')
 
+    const formatTime = (x) => {
+      const sr = Number(sampleRateHz)
+      if (!Number.isFinite(sr) || sr <= 0) return ''
+      const sec = Math.max(0, x / sr)
+      const m = Math.floor(sec / 60)
+      const s = Math.floor(sec % 60)
+      return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s}s`
+    }
+
     const opts = {
       width: el.clientWidth || 600,
       height: el.clientHeight || 220,
@@ -116,17 +127,44 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
         y: {
           auto: true,
           range: (u, min, max) => {
-            if (!Number.isFinite(min) || !Number.isFinite(max)) return [yMin, yMax]
-            if (min === max) {
-              const pad = Math.max(1, yPad)
-              return [min - pad, max + pad]
+            // Dynamic Y range should be derived from the MODEL (processed) signal only.
+            const proc = u?.data?.[2] || []
+            let pMin = Infinity
+            let pMax = -Infinity
+            for (let i = 0; i < proc.length; i++) {
+              const v = Number(proc[i])
+              if (!Number.isFinite(v)) continue
+              if (v < pMin) pMin = v
+              if (v > pMax) pMax = v
             }
-            return [min - yPad, max + yPad]
+
+            if (!Number.isFinite(pMin) || !Number.isFinite(pMax)) return [yMin, yMax]
+            if (pMin === pMax) {
+              const pad = Math.max(1, yPad)
+              return [pMin - pad, pMax + pad]
+            }
+            return [pMin - yPad, pMax + yPad]
           },
         },
       },
       axes: [
-        { show: false }, // x
+        {
+          show: true,
+          stroke: axisColor,
+          grid: { show: false, stroke: gridColor, width: 1 },
+          ticks: { show: true, stroke: gridColor, width: 1 },
+          font: '12px system-ui',
+          size: 28,
+          splits: (u, axisIdx, min, max) => {
+            const sr = Number(sampleRateHz)
+            const step = Math.max(1, Math.round((Number.isFinite(sr) && sr > 0 ? sr : 100) * 10))
+            const out = []
+            const start = Math.ceil(min / step) * step
+            for (let v = start; v <= max; v += step) out.push(v)
+            return out
+          },
+          values: (u, splits) => splits.map((v) => formatTime(v)),
+        }, // x
         {
           show: true,
           stroke: axisColor,
@@ -156,15 +194,12 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
               tip.style.opacity = '0'
               return
             }
-            const raw = u.data[1]?.[idx]
             const proc = u.data[2]?.[idx]
-            if (raw == null && proc == null) {
+            if (proc == null) {
               tip.style.opacity = '0'
               return
             }
             tip.style.opacity = '1'
-            tip.querySelector('[data-k="raw"]').textContent =
-              raw == null ? '—' : Number(raw).toFixed(1)
             tip.querySelector('[data-k="proc"]').textContent =
               proc == null ? '—' : Number(proc).toFixed(1)
           },
@@ -192,20 +227,14 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
       plotRef.current?.destroy?.()
       plotRef.current = null
     }
-  }, [colorProcessed, colorRaw, labelProcessed, labelRaw, yMax, yMin, yPad])
+  }, [colorProcessed, colorRaw, labelProcessed, labelRaw, sampleRateHz, signalName, yMax, yMin, yPad])
 
   return (
     <div className="uplot-wrap" ref={wrapRef}>
       <div className="uplot-mount" ref={mountRef} />
       <div className="uplot-tooltip" ref={tooltipRef} aria-hidden="true">
         <div className="uplot-tooltip-row">
-          <span className="uplot-tooltip-k">{labelRaw}</span>
-          <span className="uplot-tooltip-v" data-k="raw">
-            —
-          </span>
-        </div>
-        <div className="uplot-tooltip-row">
-          <span className="uplot-tooltip-k">{labelProcessed}</span>
+          <span className="uplot-tooltip-k">{signalName || labelProcessed}</span>
           <span className="uplot-tooltip-v" data-k="proc">
             —
           </span>

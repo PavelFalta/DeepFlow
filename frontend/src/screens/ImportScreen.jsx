@@ -722,11 +722,6 @@ export function ImportScreen({ t }) {
 
         <div className="import-aux no-print">
           <div className="import-under">
-            {file?.name ? (
-              <div className="import-filename" aria-label="File">
-                {file.name}
-              </div>
-            ) : null}
             <div className="import-hint">{t('importDropHint')}</div>
           </div>
 

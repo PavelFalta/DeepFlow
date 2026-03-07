@@ -74,14 +74,14 @@ function NavOverlay({ runId, durationMs }) {
 
 const STRINGS = {
   en: {
-    brandSubtitle: 'Medical data workflows for analysis and monitoring.',
-    startTitle: 'Start a session',
+    brandSubtitle: 'Deep learning for clinical signal cleaning and reconstruction.',
+    startTitle: 'Start The Analysis',
     startHint: 'Choose how you want to bring data into DeepFlow.',
     importTitle: 'Import data',
     importDesc: 'Upload files for offline review and analysis.',
     importUploadTitle: 'Upload',
     importUploadPick: 'Choose .hdf5 file',
-    importDropHint: 'Upload an HDF5 file to analyze.',
+    importDropHint: 'Upload an HDF5 file to analyze using our deep learning models',
     importUploadStart: 'Start import',
     importUploadStartDesc: 'Upload and stream progressive metrics.',
     importUploadUploading: 'Uploading…',
@@ -145,7 +145,7 @@ const STRINGS = {
     serviceChartingEngine: 'Charting engine',
     monitorTitle: 'Connect to monitor',
     monitorDesc: 'Stream measurements in real time from a bedside device.',
-    monitorScreenTitle: 'Monitor',
+    monitorScreenTitle: 'Realtime Monitoring',
     monitorAria: 'Live monitor graphs',
     chartAbp: 'ABP',
     chartIcp: 'ICP',
@@ -154,8 +154,17 @@ const STRINGS = {
     statSys: 'Systolic',
     statDia: 'Diastolic',
     statMap: 'MAP',
+    statHr: 'Heart rate',
+    statCpp: 'CPP',
+    statCppopt: 'CPPopt',
+    setCppopt: 'Set CPPopt',
+    bedPickerOpen: 'Select bed',
+    bedPickerTitle: 'Select bed',
+    bedPickerSearchPlaceholder: 'Search…',
     statNow: 'Now',
+    statAvg10s: '10s avg',
     unitMmhg: 'mmHg',
+    unitBpm: 'bpm',
     comingSoon: 'Coming soon.',
     presentationTitle: 'Presentation',
     presentationLead: 'A quick overview of DeepFlow — use arrows or space to move through slides.',
@@ -198,14 +207,14 @@ const STRINGS = {
     closeButtonAria: 'Close modal',
   },
   cs: {
-    brandSubtitle: 'Pracovní postupy pro lékařská data: analýza a monitoring.',
-    startTitle: 'Začít relaci',
+    brandSubtitle: 'Hluboké učení pro čištění a rekonstrukci klinických signálů.',
+    startTitle: 'Začít Analýzu',
     startHint: 'Zvolte, jak chcete data do DeepFlow přivést.',
     importTitle: 'Importovat data',
     importDesc: 'Nahrajte soubory pro offline kontrolu a analýzu.',
     importUploadTitle: 'Nahrát',
     importUploadPick: 'Vyberte soubor .hdf5',
-    importDropHint: 'Nahrajte soubor HDF5 k analýze.',
+    importDropHint: 'Nahrajte soubor HDF5 k analýze modely hlubokého učení',
     importUploadStart: 'Spustit import',
     importUploadStartDesc: 'Nahraje soubor a průběžně posílá metriky.',
     importUploadUploading: 'Nahrávám…',
@@ -269,7 +278,7 @@ const STRINGS = {
     serviceChartingEngine: 'Engine grafů',
     monitorTitle: 'Připojit monitor',
     monitorDesc: 'Streamujte měření v reálném čase z přístroje u lůžka.',
-    monitorScreenTitle: 'Monitor',
+    monitorScreenTitle: 'Monitoring v reálném čase',
     monitorAria: 'Živé grafy monitoru',
     chartAbp: 'ABP',
     chartIcp: 'ICP',
@@ -278,8 +287,17 @@ const STRINGS = {
     statSys: 'Systolický',
     statDia: 'Diastolický',
     statMap: 'MAP',
+    statHr: 'Srdeční frekvence',
+    statCpp: 'CPP',
+    statCppopt: 'CPPopt',
+    setCppopt: 'Nastavit CPPopt',
+    bedPickerOpen: 'Vybrat lůžko',
+    bedPickerTitle: 'Vybrat lůžko',
+    bedPickerSearchPlaceholder: 'Hledat…',
     statNow: 'Teď',
+    statAvg10s: 'Průměr 10s',
     unitMmhg: 'mmHg',
+    unitBpm: 'bpm',
     comingSoon: 'Již brzy.',
     presentationTitle: 'Prezentace',
     presentationLead: 'Rychlý přehled DeepFlow — použijte šipky nebo mezerník pro posun.',
@@ -360,7 +378,6 @@ function App() {
   })
 
   useEffect(() => {
-    if (screen !== 'home') return
 
     const ids = {
       ai: { t: 0 },
@@ -388,7 +405,7 @@ function App() {
       window.clearTimeout(ids.sim.t)
       window.clearTimeout(ids.chart.t)
     }
-  }, [screen])
+  }, [])
 
   const [overlayState, setOverlayState] = useState({
     isToggled: initial.theme === 'dark',
@@ -723,7 +740,7 @@ function App() {
             <div className="action-grid" role="group" aria-label="Data source">
               <button
                 type="button"
-                className="action-card"
+                className="action-card action-card--import"
                 onMouseEnter={() => importIconRef.current?.startAnimation?.()}
                 onMouseLeave={() => importIconRef.current?.stopAnimation?.()}
                 onClick={() => navigateWithWipe('import')}
@@ -744,7 +761,7 @@ function App() {
 
               <button
                 type="button"
-                className="action-card"
+                className="action-card action-card--monitor"
                 onMouseEnter={() => activityIconRef.current?.startAnimation?.()}
                 onMouseLeave={() => activityIconRef.current?.stopAnimation?.()}
                 onClick={() => navigateWithWipe('monitor')}
@@ -776,57 +793,57 @@ function App() {
         <footer className="app-footer">
           <div className="footer-text">
             <div className="footer-row">
-              <span>DeepFlow</span>
-              {screen === 'home' ? (
-                <div className="service-statuses" aria-label="Service statuses">
-                  <div className="service-statuses__grid" role="list">
-                    <div
-                      className="service-status"
-                      role="listitem"
-                      onMouseEnter={() => brainIconRef.current?.startAnimation?.()}
-                      onMouseLeave={() => brainIconRef.current?.stopAnimation?.()}
-                      aria-label={`${t('serviceAiModels')} ${servicePings.ai} ms`}
-                    >
-                      <span className="service-dot" aria-hidden="true" />
-                      <span className="service-icon" aria-hidden="true">
-                        <BrainIcon ref={brainIconRef} size={16} />
-                      </span>
-                      <span className="service-label">{t('serviceAiModels')}</span>
-                      <span className="service-ping">{servicePings.ai} ms</span>
-                    </div>
+              <span>
+                DeepFlow © {new Date().getFullYear()}
+              </span>
+              <div className="service-statuses" aria-label="Service statuses">
+                <div className="service-statuses__grid" role="list">
+                  <div
+                    className="service-status"
+                    role="listitem"
+                    onMouseEnter={() => brainIconRef.current?.startAnimation?.()}
+                    onMouseLeave={() => brainIconRef.current?.stopAnimation?.()}
+                    aria-label={`${t('serviceAiModels')} ${servicePings.ai} ms`}
+                  >
+                    <span className="service-dot" aria-hidden="true" />
+                    <span className="service-icon" aria-hidden="true">
+                      <BrainIcon ref={brainIconRef} size={16} />
+                    </span>
+                    <span className="service-label">{t('serviceAiModels')}</span>
+                    <span className="service-ping">{servicePings.ai} ms</span>
+                  </div>
 
-                    <div
-                      className="service-status"
-                      role="listitem"
-                      onMouseEnter={() => cctvIconRef.current?.startAnimation?.()}
-                      onMouseLeave={() => cctvIconRef.current?.stopAnimation?.()}
-                      aria-label={`${t('servicePatientSimulator')} ${servicePings.sim} ms`}
-                    >
-                      <span className="service-dot" aria-hidden="true" />
-                      <span className="service-icon" aria-hidden="true">
-                        <CctvIcon ref={cctvIconRef} size={16} />
-                      </span>
-                      <span className="service-label">{t('servicePatientSimulator')}</span>
-                      <span className="service-ping">{servicePings.sim} ms</span>
-                    </div>
+                  <div
+                    className="service-status"
+                    role="listitem"
+                    onMouseEnter={() => cctvIconRef.current?.startAnimation?.()}
+                    onMouseLeave={() => cctvIconRef.current?.stopAnimation?.()}
+                    aria-label={`${t('servicePatientSimulator')} ${servicePings.sim} ms`}
+                  >
+                    <span className="service-dot" aria-hidden="true" />
+                    <span className="service-icon" aria-hidden="true">
+                      <CctvIcon ref={cctvIconRef} size={16} />
+                    </span>
+                    <span className="service-label">{t('servicePatientSimulator')}</span>
+                    <span className="service-ping">{servicePings.sim} ms</span>
+                  </div>
 
-                    <div
-                      className="service-status"
-                      role="listitem"
-                      onMouseEnter={() => chartingIconRef.current?.startAnimation?.()}
-                      onMouseLeave={() => chartingIconRef.current?.stopAnimation?.()}
-                      aria-label={`${t('serviceChartingEngine')} ${servicePings.chart} ms`}
-                    >
-                      <span className="service-dot" aria-hidden="true" />
-                      <span className="service-icon" aria-hidden="true">
-                        <ChartColumnDecreasingIcon ref={chartingIconRef} size={16} />
-                      </span>
-                      <span className="service-label">{t('serviceChartingEngine')}</span>
-                      <span className="service-ping">{servicePings.chart} ms</span>
-                    </div>
+                  <div
+                    className="service-status"
+                    role="listitem"
+                    onMouseEnter={() => chartingIconRef.current?.startAnimation?.()}
+                    onMouseLeave={() => chartingIconRef.current?.stopAnimation?.()}
+                    aria-label={`${t('serviceChartingEngine')} ${servicePings.chart} ms`}
+                  >
+                    <span className="service-dot" aria-hidden="true" />
+                    <span className="service-icon" aria-hidden="true">
+                      <ChartColumnDecreasingIcon ref={chartingIconRef} size={16} />
+                    </span>
+                    <span className="service-label">{t('serviceChartingEngine')}</span>
+                    <span className="service-ping">{servicePings.chart} ms</span>
                   </div>
                 </div>
-              ) : null}
+              </div>
             </div>
           </div>
         </footer>
