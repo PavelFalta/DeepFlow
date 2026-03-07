@@ -1,6 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 import uvicorn
 from contextlib import asynccontextmanager
+from pathlib import Path
+from starlette.staticfiles import StaticFiles
 
 from core.logger import get_logger
 from core.config import external_api_ws_base_url, settings
@@ -57,6 +60,41 @@ app.include_router(beds_router)
 app.include_router(analysis_router)
 app.include_router(websocket_router)
 app.include_router(bed_stream_router)
+
+# Serve the built frontend (Vite) from backend/dist when present.
+DIST_DIR = Path(__file__).resolve().parents[1] / "dist"
+ASSETS_DIR = DIST_DIR / "assets"
+
+if DIST_DIR.is_dir():
+    if ASSETS_DIR.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(ASSETS_DIR)), name="assets")
+
+    @app.get("/", include_in_schema=False)
+    async def _frontend_index() -> FileResponse | JSONResponse:
+        index = DIST_DIR / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        return JSONResponse({"detail": "Frontend not built (missing dist/index.html)."}, status_code=404)
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def _frontend_spa_fallback(full_path: str, request: Request) -> FileResponse | JSONResponse:
+        candidate = DIST_DIR / full_path if full_path else None
+        if candidate is not None and candidate.is_file():
+            return FileResponse(candidate)
+
+        # If the request looks like it's for a file (has an extension), keep 404.
+        if full_path and "." in Path(full_path).name:
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+
+        # Only fall back to index.html for browser navigations.
+        accept = request.headers.get("accept", "")
+        if "text/html" not in accept:
+            return JSONResponse({"detail": "Not found."}, status_code=404)
+
+        index = DIST_DIR / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        return JSONResponse({"detail": "Frontend not built (missing dist/index.html)."}, status_code=404)
 
 
 if __name__ == "__main__":
