@@ -15,6 +15,8 @@ const HR_ALERT_HI = 150
 const HR_ALERT_LO = 40
 const MAP_ALERT_HI = 140
 const MAP_ALERT_LO = 55
+const SYS_ALERT_HI = 180
+const SYS_ALERT_LO = 90
 const ICP_ALERT_HI = 25
 const CPP_ALERT_LO = 50
 
@@ -148,9 +150,11 @@ export function MonitorScreen({ t }) {
   const [abpStd, setAbpStd] = useState(0)
   const [icpStd, setIcpStd] = useState(0)
   const [cppStd, setCppStd] = useState(0)
+  const [alarmTick, setAlarmTick] = useState(0)
   const alarmStateRef = useRef({
     hr: { since: null, active: false },
     map: { since: null, active: false },
+    sys: { since: null, active: false },
     icp: { since: null, active: false },
     cpp: { since: null, active: false },
   })
@@ -209,6 +213,13 @@ export function MonitorScreen({ t }) {
   }, [cpp, cppopt])
 
   useEffect(() => {
+    const id = window.setInterval(() => {
+      setAlarmTick((t0) => (t0 + 1) % 1000000)
+    }, 250)
+    return () => window.clearInterval(id)
+  }, [activeBedId])
+
+  useEffect(() => {
     const nowMs = performance.now()
     const st = alarmStateRef.current
     const next = []
@@ -229,6 +240,7 @@ export function MonitorScreen({ t }) {
     }
 
     const hrVal = Number(hr.bpm)
+    const sysVal = Number(abp.sys)
     const mapVal = Number(abp.map)
     const icpVal = Number(icp.avg10s)
     const cppVal = Number(cpp)
@@ -241,6 +253,17 @@ export function MonitorScreen({ t }) {
       confirmMs: ALERT_CONFIRM_MS,
       title: `HR ${hrDir}`,
       valueText: `${Number.isFinite(hrVal) ? Math.round(hrVal) : '—'} bpm`,
+      tone: 'danger',
+    })
+
+    const sysBad = abpHasData && Number.isFinite(sysVal) && (sysVal > SYS_ALERT_HI || sysVal < SYS_ALERT_LO)
+    const sysDir = sysVal > SYS_ALERT_HI ? 'HIGH' : 'LOW'
+    evalAlert({
+      id: 'sys',
+      bad: sysBad,
+      confirmMs: ALERT_CONFIRM_MS,
+      title: `SYS ${sysDir}`,
+      valueText: `${Number.isFinite(sysVal) ? Math.round(sysVal) : '—'} mmHg`,
       tone: 'danger',
     })
 
@@ -275,17 +298,16 @@ export function MonitorScreen({ t }) {
       tone: 'danger',
     })
 
-    const order = { hr: 1, map: 2, icp: 3, cpp: 4 }
+    const order = { hr: 1, sys: 2, map: 3, icp: 4, cpp: 5 }
     next.sort((a, b) => (order[a.id] || 99) - (order[b.id] || 99))
     setActiveAlerts(next)
-  }, [abpHasData, icpHasData, hr.bpm, abp.map, icp.avg10s, cpp])
+  }, [alarmTick, abpHasData, icpHasData, hr.bpm, abp.sys, abp.map, icp.avg10s, cpp])
 
-  const alarmActive = activeAlerts.length > 0
-  const primaryAlert = activeAlerts[0] || null
   const hasAlert = useMemo(() => {
     const s = new Set(activeAlerts.map((a) => a.id))
     return {
       hr: s.has('hr'),
+      sys: s.has('sys'),
       map: s.has('map'),
       icp: s.has('icp'),
       cpp: s.has('cpp'),
@@ -664,27 +686,7 @@ export function MonitorScreen({ t }) {
   }, [cpp])
 
   return (
-    <div className={alarmActive ? 'screen screen--alarm' : 'screen'} data-alarm={alarmActive ? 'true' : 'false'}>
-      {alarmActive && primaryAlert ? (
-        <div className="monitor-alarm-overlay" role="status" aria-live="assertive">
-          <div className="monitor-alarm-banner" data-tone={primaryAlert.tone || 'danger'}>
-            <div className="monitor-alarm-left">
-              <div className="monitor-alarm-kicker">ALARM</div>
-              <div className="monitor-alarm-title">
-                <span className="monitor-alarm-title__stat">{primaryAlert.title}</span>
-                <span className="monitor-alarm-title__sep" aria-hidden="true">
-                  ·
-                </span>
-                <span className="monitor-alarm-title__value">{primaryAlert.valueText}</span>
-              </div>
-              {activeAlerts.length > 1 ? (
-                <div className="monitor-alarm-more">{`+${activeAlerts.length - 1} more`}</div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
+    <div className="screen">
       <AnimatePresence>
         {bedModalOpen ? (
           <motion.div
@@ -824,7 +826,9 @@ export function MonitorScreen({ t }) {
 
           <div className="stats-stack" aria-label={t('statsTitle')}>
             <aside
-              className={hasAlert.map ? 'stats-card stats-card--abp stats-card--alarm' : 'stats-card stats-card--abp'}
+              className={
+                hasAlert.map || hasAlert.sys ? 'stats-card stats-card--abp stats-card--alarm' : 'stats-card stats-card--abp'
+              }
               aria-label={t('statsTitle')}
             >
               <div className="stats-header">
@@ -855,7 +859,12 @@ export function MonitorScreen({ t }) {
               </div>
             </aside>
 
-            <aside className={hasAlert.hr ? 'stats-card stats-card--alarm' : 'stats-card'} aria-label={t('statHr')}>
+            <aside
+              className={
+                hasAlert.hr ? 'stats-card stats-card--alarm' : 'stats-card'
+              }
+              aria-label={t('statHr')}
+            >
               <div className="stats-header">
                 <div className="stats-title">{t('statHr')}</div>
                 <div className="stats-unit">{t('unitBpm')}</div>
@@ -912,7 +921,9 @@ export function MonitorScreen({ t }) {
 
           <div className="stats-stack" aria-label={t('statsTitle')}>
             <aside
-              className={hasAlert.icp ? 'stats-card stats-card--icp stats-card--alarm' : 'stats-card stats-card--icp'}
+              className={
+                hasAlert.icp ? 'stats-card stats-card--icp stats-card--alarm' : 'stats-card stats-card--icp'
+              }
               aria-label={t('chartIcp')}
             >
               <div className="stats-header">
@@ -936,7 +947,12 @@ export function MonitorScreen({ t }) {
               </div>
             </aside>
 
-            <aside className={hasAlert.cpp ? 'stats-card stats-card--alarm' : 'stats-card'} aria-label={t('statCpp')}>
+            <aside
+              className={
+                hasAlert.cpp ? 'stats-card stats-card--alarm' : 'stats-card'
+              }
+              aria-label={t('statCpp')}
+            >
               <div className="stats-header">
                 <div className="stats-title">{t('statCpp')}</div>
                 <div className="stats-unit">{t('unitMmhg')}</div>

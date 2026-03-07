@@ -47,12 +47,13 @@ export const UPlotSignalChart = forwardRef(function UPlotSignalChart(
       d.resetScalesNext = false
       p.setData([d.x, d.raw, d.processed], shouldReset)
 
-      // Keep the plot in "live" mode by pinning the X-scale to the latest samples.
+      // Keep the plot in "live" mode with a FIXED window width from the start.
+      // This prevents early samples from being stretched across the full plot width while the window fills.
       if (d.x.length > 2) {
         const lastX = d.x[d.x.length - 1]
-        const span = Math.min(d.maxLen, d.x.length)
-        const minX = Math.max(0, lastX - span + 1)
-        p.setScale('x', { min: minX, max: lastX })
+        const maxX = Math.max(d.maxLen - 1, lastX)
+        const minX = Math.max(0, maxX - (d.maxLen - 1))
+        p.setScale('x', { min: minX, max: maxX })
       }
     })
   }
