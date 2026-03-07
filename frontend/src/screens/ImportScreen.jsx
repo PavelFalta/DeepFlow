@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { resolveReceiverHttpBase, startImportHdf5 } from '../api/receiver'
+import { getReceiverHttpBase, startImportHdf5 } from '../api/receiver'
 import { UPlotCppoptChart } from '../components/UPlotCppoptChart'
 import { UPlotTimeseriesChart } from '../components/UPlotTimeseriesChart'
 import { CloudDownloadIcon } from '../icons/CloudDownloadIcon'
@@ -55,7 +55,7 @@ export function ImportScreen({ t }) {
   const [reportExpanded, setReportExpanded] = useState(false)
   const [dragActive, setDragActive] = useState(false)
 
-  const [receiverBase, setReceiverBase] = useState('')
+  const receiverBase = useMemo(() => getReceiverHttpBase(), [])
 
   const resetSessionState = () => {
     if (pollRef.current.timer) window.clearTimeout(pollRef.current.timer)
@@ -410,12 +410,10 @@ export function ImportScreen({ t }) {
       setStatus({ state: 'error', error: String(e?.message || e) })
       return
     }
-    const base = String(job?.__base || (await resolveReceiverHttpBase({ preferLocal: true })) || '')
-    setReceiverBase(base)
     setJobInfo(job)
 
     const eventsUrl = String(job.events_url || '')
-    const fullEventsUrl = eventsUrl.startsWith('http') ? eventsUrl : `${base}${eventsUrl}`
+    const fullEventsUrl = eventsUrl.startsWith('http') ? eventsUrl : `${receiverBase}${eventsUrl}`
     const es = new EventSource(fullEventsUrl)
     esRef.current = es
     setStatus({ state: 'streaming', error: '' })

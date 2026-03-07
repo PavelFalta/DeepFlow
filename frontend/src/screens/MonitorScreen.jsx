@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { WifiStatusIcon } from '../icons/WifiStatusIcon'
-import { listBeds, getReceiverWsCandidates } from '../api/receiver'
+import { listBeds, getReceiverWsBase } from '../api/receiver'
 import { UPlotSignalChart } from '../components/UPlotSignalChart'
 import { SettingsIcon } from '../icons/SettingsIcon'
 import { UserIcon } from '../icons/UserIcon'
@@ -115,8 +115,15 @@ export function MonitorScreen({ t }) {
     raf: 0,
     lastT: 0,
     samplePeriodMs: 10, // default 100Hz
-    q: [],
-    head: 0,
+    // Instead of pushing per-sample JS objects (which causes a hitch on each chunk),
+    // keep binary frames and decode incrementally during playback.
+    frames: [],
+    frameHead: 0,
+    frameByteOffset: 0,
+    bufferedSamples: 0,
+    started: false,
+    lastFrameDurSec: 0,
+    lastSample: { abpRaw: NaN, icpRaw: NaN, abpProcessed: NaN, icpProcessed: NaN },
   })
   const hasDataRef = useRef({ abp: false, icp: false })
   const buffersRef = useRef({
@@ -309,24 +316,13 @@ export function MonitorScreen({ t }) {
     }
     playbackRef.current.lastT = 0
     playbackRef.current.samplePeriodMs = 10
-    playbackRef.current.q = []
-    playbackRef.current.head = 0
-
-    const pushSample = (s) => {
-      const p = playbackRef.current
-      p.q.push(s)
-      // Trim queue occasionally to keep memory bounded.
-      if (p.head > 2048) {
-        p.q = p.q.slice(p.head)
-        p.head = 0
-      }
-      // Backpressure safety: if we fall behind too far, drop oldest.
-      const maxBuffered = 5000
-      const buffered = p.q.length - p.head
-      if (buffered > maxBuffered) {
-        p.head = p.q.length - Math.floor(maxBuffered * 0.6)
-      }
-    }
+    playbackRef.current.frames = []
+    playbackRef.current.frameHead = 0
+    playbackRef.current.frameByteOffset = 0
+    playbackRef.current.bufferedSamples = 0
+    playbackRef.current.started = false
+    playbackRef.current.lastFrameDurSec = 0
+    playbackRef.current.lastSample = { abpRaw: NaN, icpRaw: NaN, abpProcessed: NaN, icpProcessed: NaN }
 
     const consumeSample = (s) => {
       const abpRaw = s?.abpRaw
@@ -430,9 +426,65 @@ export function MonitorScreen({ t }) {
         n = Math.min(n, 25)
         st.lastT += n * per
 
+        // Keep a small intentional delay (jitter buffer) so backend hiccups don't cause underruns.
+        // This trades latency for smoothness.
+        const sr = per > 0 ? 1000 / per : 100
+        const lastFrame = Number(st.lastFrameDurSec) || 0
+        // Startup: don't add extra latency beyond the backend's first produced chunk.
+        // (If backend needs 10s to compute the first chunk, we still can't show data sooner.)
+        const startLeadSec = 0
+        // Steady-state: keep a small safety cushion so occasional backend hiccups
+        // don't cause main-thread bursts or visible stutter.
+        const minLeadSec = Math.max(0.75, Math.min(3, lastFrame ? lastFrame * 0.25 : 1.5))
+        const bufferedSec = sr > 0 ? st.bufferedSamples / sr : 0
+        if (!st.started) {
+          if (bufferedSec < startLeadSec) {
+            st.raf = window.requestAnimationFrame(tick)
+            return
+          }
+          st.started = true
+        } else if (bufferedSec < minLeadSec) {
+          // If we dip too low, slow down (skip consumption) rather than stalling the UI thread.
+          // This keeps the UI responsive while we wait for the next chunk.
+          st.raf = window.requestAnimationFrame(tick)
+          return
+        }
+
         for (let i = 0; i < n; i++) {
-          if (st.head >= st.q.length) break
-          consumeSample(st.q[st.head++])
+          if (st.bufferedSamples <= 0) break
+
+          // Advance to the next non-empty frame if needed.
+          while (st.frameHead < st.frames.length) {
+            const f = st.frames[st.frameHead]
+            if (st.frameByteOffset < f.buf.byteLength) break
+            st.frameHead += 1
+            st.frameByteOffset = 0
+          }
+          if (st.frameHead >= st.frames.length) {
+            // Shouldn't happen if bufferedSamples is consistent, but be safe.
+            st.bufferedSamples = 0
+            break
+          }
+
+          const f = st.frames[st.frameHead]
+          const base = st.frameByteOffset
+          // 4 channels per sample, float32 little-endian.
+          const abpRaw = f.dv.getFloat32(base + 0, true)
+          const icpRaw = f.dv.getFloat32(base + 4, true)
+          const abpProcessed = f.dv.getFloat32(base + 8, true)
+          const icpProcessed = f.dv.getFloat32(base + 12, true)
+          st.frameByteOffset += 16
+          st.bufferedSamples -= 1
+
+          const s = { abpRaw, icpRaw, abpProcessed, icpProcessed }
+          st.lastSample = s
+          consumeSample(s)
+        }
+
+        // Trim old frames occasionally to keep memory bounded.
+        if (st.frameHead > 8) {
+          st.frames = st.frames.slice(st.frameHead)
+          st.frameHead = 0
         }
 
         st.raf = window.requestAnimationFrame(tick)
@@ -441,14 +493,26 @@ export function MonitorScreen({ t }) {
       p.raf = window.requestAnimationFrame(tick)
     }
 
-    const wsUrls = getReceiverWsCandidates().map(
-      (wsBase) => `${wsBase}/ws/bed/${encodeURIComponent(activeBedId)}?chunk_size=10`
-    )
+    const wsBase = getReceiverWsBase()
+    // Smaller chunks reduce 10s "burst" hitches and also reduce the impact of backend jitter.
+    const ws = new WebSocket(`${wsBase}/ws/bed/${encodeURIComponent(activeBedId)}?chunk_size=2`)
+    ws.binaryType = 'arraybuffer'
+    wsRef.current = ws
 
-    let ws = null
-    let opened = false
-    let attempt = 0
-    let stopped = false
+    const isCurrent = () => wsRef.current === ws
+
+    ws.onopen = () => {
+      if (!isCurrent()) return
+      setConnection({ status: 'connected', error: '' })
+    }
+    ws.onerror = () => {
+      if (!isCurrent()) return
+      setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
+    }
+    ws.onclose = () => {
+      if (!isCurrent()) return
+      setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
+    }
 
     const handleBinaryFrame = (buf) => {
       if (!(buf instanceof ArrayBuffer)) return
@@ -456,115 +520,92 @@ export function MonitorScreen({ t }) {
       // 4 channels per sample, each float32 => 16 bytes/sample.
       if (buf.byteLength % 16 !== 0) return
 
+      const st = playbackRef.current
       const dv = new DataView(buf)
       const samples = buf.byteLength / 16
-      for (let i = 0; i < samples; i++) {
-        const base = i * 16
-        pushSample({
-          abpRaw: dv.getFloat32(base + 0, true), // raw_art
-          icpRaw: dv.getFloat32(base + 4, true), // raw_icp
-          abpProcessed: dv.getFloat32(base + 8, true), // completed_art
-          icpProcessed: dv.getFloat32(base + 12, true), // completed_icp
-        })
+      st.frames.push({ buf, dv, samples })
+      st.bufferedSamples += samples
+      const per = st.samplePeriodMs || 10
+      const sr = per > 0 ? 1000 / per : 100
+      if (sr > 0) st.lastFrameDurSec = samples / sr
+
+      // Backpressure safety: if we fall behind too far, drop oldest frames.
+      // Keep ~60s max buffered (based on current sample rate estimate).
+      const maxBufferedSamples = Math.max(1, Math.floor(sr * 60))
+      if (st.bufferedSamples > maxBufferedSamples) {
+        let toDrop = st.bufferedSamples - Math.floor(maxBufferedSamples * 0.7)
+        while (toDrop > 0 && st.frameHead < st.frames.length) {
+          const f = st.frames[st.frameHead]
+          const remainingBytes = Math.max(0, f.buf.byteLength - st.frameByteOffset)
+          const remainingSamples = Math.floor(remainingBytes / 16)
+          if (remainingSamples > toDrop) {
+            st.frameByteOffset += toDrop * 16
+            st.bufferedSamples -= toDrop
+            toDrop = 0
+            break
+          }
+          // Drop rest of current frame.
+          st.frameHead += 1
+          st.frameByteOffset = 0
+          st.bufferedSamples -= remainingSamples
+          toDrop -= remainingSamples
+        }
+        if (st.frameHead > 0) {
+          st.frames = st.frames.slice(st.frameHead)
+          st.frameHead = 0
+        }
       }
     }
 
-    const connectNext = () => {
-      if (stopped) return
-      if (attempt >= wsUrls.length) {
-        setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket connection failed' }))
+    ws.onmessage = (event) => {
+      if (!isCurrent()) return
+      const data = event?.data
+
+      if (typeof data === 'string') {
+        try {
+          const meta = JSON.parse(data)
+          streamMetaRef.current = meta
+          const sr = Number(meta?.sample_rate_hz)
+          if (Number.isFinite(sr) && sr > 0) {
+            playbackRef.current.samplePeriodMs = 1000 / sr
+          }
+          startPlayback()
+        } catch {
+          // ignore non-JSON text frames
+        }
         return
       }
 
-      const url = wsUrls[attempt++]
-      ws = new WebSocket(url)
-      ws.binaryType = 'arraybuffer'
-      wsRef.current = ws
-
-      const isCurrent = () => wsRef.current === ws
-
-      ws.onopen = () => {
-        if (!isCurrent()) return
-        opened = true
-        setConnection({ status: 'connected', error: '' })
+      if (data instanceof ArrayBuffer) {
+        handleBinaryFrame(data)
+        startPlayback()
+        return
       }
 
-      ws.onerror = () => {
-        if (!isCurrent()) return
-        if (!opened) {
-          try {
-            ws.close()
-          } catch {
+      // Some browsers may deliver binary frames as Blob.
+      if (typeof Blob !== 'undefined' && data instanceof Blob) {
+        data
+          .arrayBuffer()
+          .then(handleBinaryFrame)
+          .then(startPlayback)
+          .catch(() => {
             // ignore
-          }
-          connectNext()
-          return
-        }
-        setConnection((s) => ({ ...s, status: 'error', error: s.error || 'WebSocket error' }))
-      }
-
-      ws.onclose = () => {
-        if (!isCurrent()) return
-        if (!opened) {
-          connectNext()
-          return
-        }
-        setConnection((s) => (s.status === 'error' ? s : { status: 'disconnected', error: '' }))
-      }
-
-      ws.onmessage = (event) => {
-        if (!isCurrent()) return
-        const data = event?.data
-
-        if (typeof data === 'string') {
-          try {
-            const meta = JSON.parse(data)
-            streamMetaRef.current = meta
-            const sr = Number(meta?.sample_rate_hz)
-            if (Number.isFinite(sr) && sr > 0) {
-              playbackRef.current.samplePeriodMs = 1000 / sr
-            }
-            startPlayback()
-          } catch {
-            // ignore non-JSON text frames
-          }
-          return
-        }
-
-        if (data instanceof ArrayBuffer) {
-          handleBinaryFrame(data)
-          startPlayback()
-          return
-        }
-
-        // Some browsers may deliver binary frames as Blob.
-        if (typeof Blob !== 'undefined' && data instanceof Blob) {
-          data
-            .arrayBuffer()
-            .then(handleBinaryFrame)
-            .then(startPlayback)
-            .catch(() => {
-              // ignore
-            })
-        }
+          })
       }
     }
 
-    connectNext()
-
     return () => {
-      stopped = true
       playbackRef.current.running = false
       if (playbackRef.current.raf) {
         window.cancelAnimationFrame(playbackRef.current.raf)
         playbackRef.current.raf = 0
       }
       try {
-        wsRef.current?.close?.()
+        ws.close()
       } catch {
         // ignore
       }
-      wsRef.current = null
+      if (wsRef.current === ws) wsRef.current = null
     }
   }, [activeBedId])
 
