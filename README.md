@@ -48,5 +48,6 @@
 ---
 - cisteny signal se posila na frontend s ukazateli
 
+---
 
-
+Správce repozitáře: Pavel Falta · [pavelfalta.cz](https://pavelfalta.cz)
